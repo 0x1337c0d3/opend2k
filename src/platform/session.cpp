@@ -327,6 +327,14 @@ void Session::createWorld() {
     // "Unit movement" (not original): a rule of this game (GameStart; a load overwrites it from the save).
     world.setModernMovement(g.start.movement < 0 ? settings_.modernMovement : g.start.modernMovement());
     if (!g.start.skirmish) world.difficulty = std::clamp(g.start.sk.difficulty, 0, 2);  // gDifficultyLevel
+    if (!g.missionLuaPath.empty() && g.missionHasLuaHooks) {
+        std::vector<std::string> roots;
+        if (!g.modsDataDir.empty()) roots.push_back(g.modsDataDir + "/lua");
+        roots.push_back(g.dataDir + "/lua");
+        std::string luaErr;
+        if (!world.loadLuaMissionScriptFile(g.missionLuaPath, roots, /*callOnStart=*/true, &luaErr) && !luaErr.empty())
+            SDL_Log("Mission Lua script %s: %s", g.missionLuaPath.c_str(), luaErr.c_str());
+    }
     if (cfg_.battle) orderBattle(world);
     if (cfg_.selectAll) {
         auto& me = world.sides()[playerSide_];
@@ -3078,10 +3086,12 @@ void Session::update() {
             minimap_->rebuild(world, playerSide_);
         }
         for (const auto& m : world.messages()) {
-            // A mission .ini [Text] entry replaces the string (show-message-event.c).
+            // A Lua world:message("...") string or mission .ini [Text] entry replaces the string.
+            const std::string* luaMsg = world.customMessageText(m.textId);
             const auto custom = g.missionText.find(m.textId);
             const std::string* limit = m.textId == game::kTextReachedUnitLimit ? g.text.findNoCase("ReachedUnitLimit") : nullptr;
-            const std::string txt = m.textId == game::kTextReachedUnitLimit
+            const std::string txt = luaMsg != nullptr ? *luaMsg
+                                    : m.textId == game::kTextReachedUnitLimit
                                         ? (limit ? *limit : std::string("You may not build any more units or buildings at this time."))
                                     : custom != g.missionText.end() ? custom->second
                                     : m.textId >= 0 && m.textId < int(g.text.entries.size())

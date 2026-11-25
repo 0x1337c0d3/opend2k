@@ -1,6 +1,7 @@
 #include "platform/original_menus.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_vm.hpp"
 #include "platform/language.hpp"
 #include "platform/settings.hpp"
 #include "platform/ui.hpp"
@@ -58,12 +59,17 @@ void OriginalMenus::setData(const std::string& dataDir, const Catalog* catalog) 
     if (const std::string dir = formats::findFileNoCase(dataDir, "MUSIC"); !dir.empty()) {
         std::error_code ec;
         for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
-            const std::string f = e.path().filename().string();
             if (lower(e.path().extension().string()) == ".aud") tracks_.push_back(lower(e.path().stem().string()));
-            (void)f;
         }
-        std::sort(tracks_.begin(), tracks_.end());
     }
+    if (formats::luaOverlayEnabled()) {
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(dataDir + "/lua/media/audio/music", ec)) {
+            if (lower(e.path().extension().string()) == ".wav") tracks_.push_back(lower(e.path().stem().string()));
+        }
+    }
+    std::sort(tracks_.begin(), tracks_.end());
+    tracks_.erase(std::unique(tracks_.begin(), tracks_.end()), tracks_.end());
     // CreateCredits 0x43d2a0: the Text.UIB entries from CreditsStart to CreditsEnd, after a
     // screen of empty lines ((CreditsScreenBottom - Top) / (10 + 5) + 1).
     if (catalog) {

@@ -3,6 +3,8 @@
 #include "platform/language.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
 #include "platform/ui.hpp"
 
 #include <algorithm>
@@ -82,19 +84,27 @@ void OriginalUi::setData(const std::string& dataDir, const formats::StringTable*
     pages_.clear();
     menus_.clear();
     colours_.clear();
+    dataDir_ = dataDir;
     gfxDir_.clear();
     dataUiDir_.clear();
     text_ = text;
     if (dataDir.empty()) return;
     gfxDir_ = formats::findFileNoCase(dataDir, "UI_GFX");
     dataUiDir_ = formats::findFileNoCase(dataDir, "UI_DATA");
-    if (dataUiDir_.empty()) return;
     try {
-        if (auto p = formats::findFileNoCase(dataUiDir_, "menus.uib"); !p.empty()) {
-            for (auto& [k, v] : formats::parseMenus(formats::readFile(p))) menus_[upper(k)] = v;
+        if (const std::string lm = formats::findLuaFile(dataDir, "ui/menus.lua"); !lm.empty()) {
+            for (auto& [k, v] : formats::loadMenusFromLua(lm)) menus_[upper(k)] = v;
+        } else if (!dataUiDir_.empty()) {
+            if (auto p = formats::findFileNoCase(dataUiDir_, "menus.uib"); !p.empty()) {
+                for (auto& [k, v] : formats::parseMenus(formats::readFile(p))) menus_[upper(k)] = v;
+            }
         }
-        if (auto p = formats::findFileNoCase(dataUiDir_, "colours.uib"); !p.empty())
-            colours_ = formats::parseUiColours(formats::readFile(p));
+        if (const std::string lc = formats::findLuaFile(dataDir, "ui/colours.lua"); !lc.empty()) {
+            colours_ = formats::loadUiColoursFromLua(lc);
+        } else if (!dataUiDir_.empty()) {
+            if (auto p = formats::findFileNoCase(dataUiDir_, "colours.uib"); !p.empty())
+                colours_ = formats::parseUiColours(formats::readFile(p));
+        }
     } catch (const std::exception& e) {
         SDL_Log("UI tables: %s", e.what());
     }
@@ -107,15 +117,19 @@ void OriginalUi::setSmooth(bool smooth) {
 }
 
 const render::Texture* OriginalUi::image(const std::string& name) {
-    if (isNone(name) || gfxDir_.empty()) return nullptr;
+    if (isNone(name) || dataDir_.empty()) return nullptr;
     const std::string key = lower(name);
     auto it = images_.find(key);
     if (it == images_.end()) {
         auto t = std::make_unique<render::Texture>();
-        // The language's UI_GFX (the Russian title / button art) before data/UI_GFX.
-        for (const std::string& dir : {uiGfxOverlayDir(), gfxDir_}) {
+        std::error_code ec;
+        const std::string luaGfx = formats::luaOverlayEnabled() && std::filesystem::is_directory(dataDir_ + "/lua/media/ui_gfx", ec)
+                                       ? dataDir_ + "/lua/media/ui_gfx"
+                                       : std::string();
+        // The language's UI_GFX (the Russian title / button art) before lua/media/ui_gfx, then data/UI_GFX.
+        for (const std::string& dir : {uiGfxOverlayDir(), luaGfx, gfxDir_}) {
             if (dir.empty() || *t) continue;
-            for (const char* ext : {".tga", ".bmp"}) {
+            for (const char* ext : {".png", ".tga", ".bmp"}) {
                 if (formats::findFileNoCase(dir, name + ext).empty()) continue;
                 *t = render::Texture::load(r_, dir, name + ext, smooth_, true);
                 if (*t) break;
@@ -127,31 +141,51 @@ const render::Texture* OriginalUi::image(const std::string& name) {
 }
 
 const render::Texture* OriginalUi::imageIn(const std::string& sub, const std::string& name) {
-    if (gfxDir_.empty()) return nullptr;
+    if (dataDir_.empty()) return nullptr;
     const std::string key = lower(sub + "/" + name);
     auto it = images_.find(key);
     if (it == images_.end()) {
         auto t = std::make_unique<render::Texture>();
-        const std::string dir = formats::findFileNoCase(gfxDir_, sub);
-        if (!dir.empty() && !formats::findFileNoCase(dir, name + ".bmp").empty())
-            *t = render::Texture::load(r_, dir, name + ".bmp", smooth_, true);
+        std::error_code ec;
+        const std::string luaGfx = formats::luaOverlayEnabled() && std::filesystem::is_directory(dataDir_ + "/lua/media/ui_gfx", ec)
+                                       ? dataDir_ + "/lua/media/ui_gfx"
+                                       : std::string();
+        for (const std::string& baseDir : {luaGfx, gfxDir_}) {
+            if (baseDir.empty() || *t) continue;
+            const std::string dir = formats::findFileNoCase(baseDir, sub);
+            if (dir.empty()) continue;
+            for (const char* ext : {".png", ".bmp"}) {
+                if (formats::findFileNoCase(dir, name + ext).empty()) continue;
+                *t = render::Texture::load(r_, dir, name + ext, smooth_, true);
+                if (*t) break;
+            }
+        }
         it = images_.emplace(key, std::move(t)).first;
     }
     return *it->second ? it->second.get() : nullptr;
 }
 
 const formats::UilPage* OriginalUi::page(const std::string& file) {
-    if (dataUiDir_.empty() || file.empty()) return nullptr;
+    if (dataDir_.empty() || file.empty()) return nullptr;
     const std::string key = lower(file);
     auto it = pages_.find(key);
     if (it == pages_.end()) {
         std::unique_ptr<formats::UilPage> p;
-        const std::string path = formats::findFileNoCase(dataUiDir_, file + ".uil");
-        if (!path.empty()) {
+        if (const std::string lp = formats::findLuaFile(dataDir_, "ui/pages/" + key + ".lua"); !lp.empty()) {
             try {
-                p = std::make_unique<formats::UilPage>(formats::loadUil(path));
+                p = std::make_unique<formats::UilPage>(formats::loadUilFromLua(lp));
             } catch (const std::exception& e) {
-                SDL_Log("%s: %s", path.c_str(), e.what());
+                SDL_Log("%s: %s", lp.c_str(), e.what());
+            }
+        }
+        if (!p && !dataUiDir_.empty()) {
+            const std::string path = formats::findFileNoCase(dataUiDir_, file + ".uil");
+            if (!path.empty()) {
+                try {
+                    p = std::make_unique<formats::UilPage>(formats::loadUil(path));
+                } catch (const std::exception& e) {
+                    SDL_Log("%s: %s", path.c_str(), e.what());
+                }
             }
         }
         it = pages_.emplace(key, std::move(p)).first;

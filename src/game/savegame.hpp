@@ -31,7 +31,7 @@ namespace d2k::game {
 class World;
 
 inline constexpr char kSaveMagic[8] = {'D', '2', 'K', 'S', 'A', 'V', 'E', '\0'};
-inline constexpr std::uint32_t kSaveVersion = 10;  // 2: cheat state (World::cheats_); 3: Side::autoQueue;
+inline constexpr std::uint32_t kSaveVersion = 11;  // 2: cheat state (World::cheats_); 3: Side::autoQueue;
                                                   // 4: community extended events (World::ext_, tags);
                                                   // 5: cheat reinforcements, rally points, Order payload
                                                   // 6: play as any side (World::scriptSide_, SaveMeta::playAsSide)
@@ -47,6 +47,9 @@ inline constexpr std::uint32_t kSaveVersion = 10;  // 2: cheat state (World::che
                                                   //    Unit::mm) in a tail only Modern games have;
                                                   //    SaveMeta::modernMovement. Original games save
                                                   //    the same world section as version 9
+                                                  // 11: Lua mission scripting (World::luaScript_ world.state)
+                                                  //    in a tail ("LUAS") only scripted missions have;
+                                                  //    non-scripted missions save the exact v10 bytes
 inline constexpr std::uint32_t kOldestSaveVersion = 6;
 
 struct SaveError : std::runtime_error {
@@ -88,6 +91,11 @@ public:
     void bytes(void* p, std::size_t n);
     std::string str();
     std::span<const std::uint8_t> take(std::size_t n);  // sub-range, advances
+    std::uint32_t peekU32() const {
+        need(4);
+        return std::uint32_t(d_[pos_]) | (std::uint32_t(d_[pos_ + 1]) << 8) |
+               (std::uint32_t(d_[pos_ + 2]) << 16) | (std::uint32_t(d_[pos_ + 3]) << 24);
+    }
     std::size_t pos() const { return pos_; }
     bool atEnd() const { return pos_ == d_.size(); }
 

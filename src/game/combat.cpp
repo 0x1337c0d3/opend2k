@@ -8,6 +8,7 @@
 // pixels/tiles (Ghidra's `(v + (v >> 31 & 0xffff)) >> 16` idiom), u16 pixel coordinates wrap.
 
 #include "game/geometry.hpp"
+#include "game/lua_script.hpp"
 #include "game/tables.hpp"
 #include "game/world.hpp"
 
@@ -1012,6 +1013,7 @@ void World::damageTiles(int px, int py, std::int32_t z, int w, int side, int fir
 // drifting with the unit's last motion, death sound, state DEAD; saboteurs and behaviour 11
 // explode (weapon groupIds[24] "SARDDEATH").
 void World::destroyUnit(Unit& u) {
+    const bool wasAlive = u.state != UnitState::Dead;
     const auto& t = unitTemplate(u);
     std::uint32_t drift = 0;
     if (!(u.flags & kFlying)) {
@@ -1053,12 +1055,14 @@ void World::destroyUnit(Unit& u) {
     const int boom = rules_.templates->bin.groupIds[24];
     if ((t.specialBehavior == behaviour::kSardaukar || t.specialBehavior == behaviour::kSaboteur) && boom != -1)
         damageTiles(u.blockFromX << 5, u.blockFromY << 5, 0, boom, u.side, kNoIndex, false);
+    if (wasAlive && luaScript_) luaScript_->onUnitDestroyed(*this, u);
 }
 
 // DestroyBuilding 0x49ca10: 2 explosions per solid tile at random points of random solid
 // tiles (hidden for 0/1 tick), debris bullets thrown from the art centre, state DEAD with a
 // 30 tick timer (UpdateBuilding state 17 releases survivors at 25 and removes it at 0).
 void World::destroyBuilding(Building& b, bool noSurvivors) {
+    const bool wasAlive = b.state != 17;
     b.selected = false;
     const auto& t = buildingTemplate(b);
     const auto& G = rules_.templates->bin.groupIds;
@@ -1105,6 +1109,7 @@ void World::destroyBuilding(Building& b, bool noSurvivors) {
     b.deadTimer = 0x1e;
     if (noSurvivors) b.flags |= building_flags::kNoSurvivors;
     if (b.state != 17) b.state = 17;  // 0x49e120
+    if (wasAlive && luaScript_) luaScript_->onBuildingDestroyed(*this, b);
 }
 
 // GetRandomAdjacentTile 0x4979a0: scans the 3x3 block around (x, y) (clipped one short of

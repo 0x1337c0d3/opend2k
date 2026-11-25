@@ -1,6 +1,8 @@
 #include "platform/movies.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
 #include "platform/audio.hpp"
 #include "platform/data_dir.hpp"
 #include "platform/language.hpp"
@@ -55,7 +57,13 @@ void Movies::setData(const std::string& dataDir) {
     dataDir_ = dataDir;
     text_ = {};
     if (dataDir.empty()) return;
-    if (auto p = formats::findFileNoCase(dataDir + "/UI_DATA", "Text.UIB"); !p.empty()) {
+    if (const std::string lp = formats::findLuaFile(dataDir, "ui/text.lua"); !lp.empty()) {
+        try {
+            text_ = formats::loadUibFromLua(lp);
+        } catch (const std::exception& e) {
+            SDL_Log("Movies: %s: %s", lp.c_str(), e.what());
+        }
+    } else if (auto p = formats::findFileNoCase(dataDir + "/UI_DATA", "Text.UIB"); !p.empty()) {
         try {
             text_ = formats::loadUib(p);
         } catch (const std::exception& e) {

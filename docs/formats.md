@@ -2,6 +2,8 @@
 
 Status legend: **confirmed** = parses every file to EOF and renders correctly; **partial** = some fields unknown.
 
+> **Editable Lua / PNG / WAV Overlay (`<dataDir>/lua/`)**: Every binary format below can be unpacked into human-readable `.lua` scripts, lossless 8-bit indexed / RGBA `.png` sprites & tileset atlases, and 16-bit PCM `.wav` audio via `d2k --export-lua` (or **Options -> Data folder -> Export Lua data**). OpenD2K loads files from `<dataDir>/lua/` automatically on startup and falls back seamlessly to the binary archives below (`--no-lua` bypasses the overlay). See [lua-modding.md](lua-modding.md) for the schema and live mission scripting reference.
+
 ## .R16 / .R8 image archives — confirmed
 Files: `DATA.R16/R8` (units, buildings, effects: 5105 frames), `BLOX*.R16/R8` (tilesets: 800 tiles),
 `MOUSE.R16/R8` (cursors: 265 frames). `UI_*.R16` uses a variant (below); `UIBB*.R16` is raw RGB555 (below).

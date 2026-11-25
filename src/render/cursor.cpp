@@ -225,13 +225,16 @@ Cursor scrollCursor(Cursor current, int dx, int dy, bool blockedX, bool blockedY
     return static_cast<Cursor>(id);
 }
 
-CursorRenderer::CursorRenderer(SDL_Renderer* r, const std::string& mouseR16Path)
-    : r_(r), file_(formats::loadR16(mouseR16Path)) {
+CursorRenderer::CursorRenderer(SDL_Renderer* r, formats::R16File mouseR16)
+    : r_(r), file_(std::move(mouseR16)) {
     if (file_.frames.size() < std::size_t(kCursorCount * kCursorFrames))
         throw std::runtime_error("MOUSE.R16 has too few frames");
     cache_ = std::make_unique<SpriteCache>(r_, file_, colours_);
     start_ = SDL_GetTicks();
 }
+
+CursorRenderer::CursorRenderer(SDL_Renderer* r, const std::string& mouseR16Path)
+    : CursorRenderer(r, formats::loadR16(mouseR16Path)) {}
 
 CursorRenderer::~CursorRenderer() {
     if (current_) SDL_SetCursor(SDL_GetDefaultCursor());

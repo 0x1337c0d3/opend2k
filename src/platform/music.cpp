@@ -1,6 +1,8 @@
 #include "platform/music.hpp"
 
 #include "formats/aud.hpp"
+#include "formats/lua_vm.hpp"
+#include "formats/png_wav_io.hpp"
 #include "platform/audio.hpp"
 
 #include <SDL3/SDL.h>
@@ -24,6 +26,12 @@ MusicPlayer::MusicPlayer(const std::string& dataDir) {
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(dataDir + "/Music", ec))  // MusicResourcePath
         if (lower(e.path().extension().string()) == ".aud") files_[lower(e.path().filename().string())] = e.path().string();
+    if (formats::luaOverlayEnabled()) {
+        for (const auto& e : fs::directory_iterator(dataDir + "/lua/media/audio/music", ec)) {
+            if (lower(e.path().extension().string()) == ".wav")
+                files_[lower(e.path().stem().string()) + ".aud"] = e.path().string();
+        }
+    }
     seed_ = static_cast<std::uint32_t>(SDL_GetTicks() ^ 0x9E3779B9u);
 }
 
@@ -90,8 +98,9 @@ void MusicPlayer::update(Audio& audio, float volume) {
         return;
     }
     try {
-        audio.playMusic(formats::loadAud(it->second), volume);
-        SDL_Log("Music: %s.aud%s", current_.c_str(), house_ >= 0 ? " (then random house tracks)" : " (looped)");
+        const bool isWav = it->second.size() > 4 && lower(it->second.substr(it->second.size() - 4)) == ".wav";
+        audio.playMusic(isWav ? formats::loadWav(it->second) : formats::loadAud(it->second), volume);
+        SDL_Log("Music: %s%s", it->second.c_str(), house_ >= 0 ? " (then random house tracks)" : " (looped)");
     } catch (const std::exception& ex) {
         SDL_Log("Music: %s", ex.what());
         current_.clear();

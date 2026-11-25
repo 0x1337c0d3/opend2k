@@ -33,10 +33,14 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace d2k::game {
+
+class LuaMissionScript;
 
 constexpr int kMaxSides = 8;
 constexpr int kObjectsPerSide = 1000;     // CSide::objects[1000], shared by all object kinds
@@ -52,6 +56,8 @@ constexpr int kOrderUnitsOriginal = 64;
 // MissionMessage::textId of ModelAddUnit / ModelAddBuilding's "ReachedUnitLimit" message (a
 // text key, not an index: the frontend looks the key up in Text.UIB).
 constexpr int kTextReachedUnitLimit = -2;
+// MissionMessage::textId base for custom Lua strings (kTextLuaBase - index into LuaMissionScript).
+constexpr int kTextLuaBase = -1000;
 constexpr int kRouteLength = 12;
 constexpr int kNoIndex = 0xFFFF;          // "no object" in 16-bit index fields
 
@@ -792,6 +798,9 @@ public:
           const formats::TileData& tileData, Rules rules, const SkirmishSetup& setup);
     // Empty map (all cell flags 0, tile 0) for tests and tools; diplomacy: all enemies.
     World(int width, int height, Rules rules, int mySide = 0);
+    ~World();
+    World(World&&) noexcept;
+    World& operator=(World&&) noexcept;
 
     // One model tick: gGameTicks++, pending orders, ModelUpdate 0x458e90.
     void tick();
@@ -1127,7 +1136,20 @@ public:
     GameEnd gameEndState() const;             // gWin / gLose
     bool gameOver() const { return gameOver_; }  // _GameOver (skirmish rules)
     const std::vector<MissionMessage>& messages() const { return messages_; }  // queued, oldest first
-    void clearMessages() { messages_.clear(); }
+    void clearMessages();
+    const std::string* customMessageText(int textId) const;
+    void queueCustomMessage(std::string text);
+    // Live deterministic Lua mission script (lua_script.cpp). Only attaches an active VM when the
+    // script defines at least one hook (on_start, on_tick, on_unit_destroyed, on_building_destroyed,
+    // on_tile_entered) or `state`, so data-only .mis.lua missions stay zero-overhead and v10-identical.
+    bool loadLuaMissionScriptFile(const std::string& path, const std::vector<std::string>& searchRoots = {},
+                                  bool callOnStart = true, std::string* errorOut = nullptr);
+    bool loadLuaMissionScriptBuffer(std::string_view code, const std::string& chunkName = "mission.lua",
+                                    const std::vector<std::string>& searchRoots = {}, bool callOnStart = true,
+                                    std::string* errorOut = nullptr);
+    bool hasLuaScript() const { return luaScript_ != nullptr; }
+    const LuaMissionScript* luaScript() const { return luaScript_.get(); }
+    LuaMissionScript* luaScript() { return luaScript_.get(); }
     std::int32_t missionTimer() const { return timerValue_; }  // _gTimerValue ticks, -1 = hidden
     // Community extended event system (mission_ext.cpp): active for extended .MIS files.
     bool extendedEvents() const { return ext_.active; }
@@ -1166,6 +1188,7 @@ public:
 private:
     friend struct WorldTestAccess;
     friend struct SaveAccess;  // savegame.cpp: every mutable member must be listed there
+    friend class LuaMissionScript;
 
     struct Order {
         // Original order codes (ProcessOrder 0x457810, switch on code - 0x13) in comments.
@@ -1621,6 +1644,8 @@ private:
     std::vector<FormationEntry> formationBatch_;  // move orders of this tick (consumed in the same tick)
     ExtMission ext_;
     ExtUiRequests extUi_;  // not saved
+    void notifyTileEntered(const Unit& u);
+    std::unique_ptr<LuaMissionScript> luaScript_;  // v11: world.state saved in LUAS tail when active
 };
 
 }  // namespace d2k::game

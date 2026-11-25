@@ -9,6 +9,7 @@ The components below keep their own licences. All of them are compatible with GP
 | LZMA SDK decoder (Igor Pavlov) | `third_party/lzma` | public domain | `third_party/lzma/README.md` |
 | stb_truetype, stb_image (Sean Barrett) | `third_party/stb` | public domain or MIT (dual, at the user's choice) | end of each header; stb_image's zlib decoder also unpacks the downloaded art pack zip (`src/formats/zip_reader.cpp`) |
 | cgltf (Johannes Kuhlmann) | `third_party/cgltf` | MIT | `third_party/cgltf/LICENSE` |
+| Lua 5.4.7 (R. Ierusalimschy, L. H. de Figueiredo, W. Celes — Lua.org, PUC-Rio) | `third_party/lua` | MIT | `third_party/lua/LICENSE` |
 | Play font (Jonas Hecksher) | `third_party/fonts/play`, compiled into the program | SIL Open Font License 1.1 | `third_party/fonts/play/OFL.txt` |
 | zlib 1.3.1 (Jean-loup Gailly, Mark Adler) | the system's (macOS, Linux, Android) or downloaded and linked statically (`cmake/FetchZLIB.cmake`, the Windows packages) | zlib | this table (the zlib licence needs no notice in binaries) |
 | Terrain textures and rock scans (ambientCG, Poly Haven) | `assets/terrain` | CC0 1.0 | `assets/terrain/LICENSES.md` |

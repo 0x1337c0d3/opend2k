@@ -43,5 +43,6 @@ FontPalette loadFontPalette(const std::string& path);
 
 Font parseFont(std::span<const std::uint8_t> fnt, std::span<const std::uint8_t> charMap);
 Font loadFont(const std::string& fntPath, const std::string& binPath);
+Font builtinFallbackFont();
 
 }  // namespace d2k::formats

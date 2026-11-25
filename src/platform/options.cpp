@@ -56,6 +56,12 @@ Options parseArgs(int argc, char** argv) {
             else if (a == "--ai-voices") o.aiVoicesDir = next();
             else if (a == "--ru-text") o.ruText = next();
             else if (a == "--sound-test") o.soundTest = true;
+            else if (a == "--export-lua" || a == "--export-lua-rules-only") {
+                o.exportLua = true;
+                if (a == "--export-lua-rules-only") o.exportLuaRulesOnly = true;
+                if (i + 1 < argc && argv[i + 1][0] != '-') o.exportLuaDir = next();
+            }
+            else if (a == "--no-lua") o.noLua = true;
             else if (a == "--hq") o.graphics = "enhanced";
             else if (a == "--models3d") o.models3d = next();
             else if (a == "--model-pack") o.modelPack = next();

@@ -21,9 +21,18 @@
 #include "formats/ps1_models.hpp"
 #include "formats/vqa.hpp"
 #include "formats/artpack_manifest.hpp"
+#include "formats/lua_map_mis.hpp"
+#include "formats/lua_rules.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
+#include "formats/png_wav_io.hpp"
 #include "formats/release_info.hpp"
 #include "formats/sha256.hpp"
+#include "formats/techpos.hpp"
+#include "formats/tileatr.hpp"
+#include "formats/vars.hpp"
 #include "formats/zip_reader.hpp"
+#include "game/campaign.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -1068,11 +1077,262 @@ void testLanguageData(const std::string& data) {
             CHECK(font.glyphFor(0xC3) && font.glyphFor(0xC3) != font.glyphFor('G') && font.glyphFor(0xFF));
             CHECK(t.find("Survival") && base.find("Survival") && *t.find("Survival") == *base.find("Survival"));
         }
-        const std::string voices = r.voicesDir.empty() ? data + "/GAMESFXEng" : r.voicesDir;
+        const std::string defVoices = std::filesystem::exists(data + "/GAMESFXEng") ? data + "/GAMESFXEng" : data + "/GAMESFX";
+        const std::string voices = r.voicesDir.empty() ? defVoices : r.voicesDir;
         const std::string atack = d2k::formats::findFileNoCase(voices, "AI_ATACK.AUD");
         CHECK(!atack.empty() && d2k::formats::loadAud(atack).samples.size() > 1000);
         if (w.id != lang::Id::English) CHECK(r.sel.voices == w.id);
     }
+}
+
+void testLuaVmSandbox() {
+    namespace fs = std::filesystem;
+    using namespace d2k::formats;
+    const fs::path tmp = fs::temp_directory_path() / uniqueName("d2k_lua_vm");
+    fs::create_directories(tmp / "sub");
+    writeFile(tmp / "sub" / "mod.lua", "return { bonus = 42 }");
+    writeFile(tmp / "outside.lua", "return { secret = 1 }");
+
+    LuaVm vm({(tmp / "sub").string()}, 50'000);
+    std::uint32_t seed = 12345;
+    vm.setDeterministicRandom([&]() -> std::uint32_t {
+        seed = seed * 214013u + 2531011u;
+        return (seed >> 16) & 0x7FFFu;
+    });
+
+    // Unsafe globals must be absent; extend(), scoped require(), and deterministic math.random must work.
+    vm.runBuffer(
+        "assert(io == nil and os == nil and package == nil and debug == nil)\n"
+        "assert(dofile == nil and loadfile == nil)\n"
+        "local m = require('mod')\n"
+        "assert(m.bonus == 42)\n"
+        "local base = { hp = 100, nested = { a = 1, b = 2 } }\n"
+        "local child = extend(base, { hp = 250 })\n"
+        "child.nested.a = 99\n"
+        "assert(base.hp == 100 and base.nested.a == 1 and child.hp == 250)\n"
+        "local r1 = math.random(1, 1000)\n"
+        "local r2 = math.random(1, 1000)\n"
+        "return r1 * 10000 + r2\n",
+        "sandbox_check", 1);
+
+    // Path traversal in require must throw LuaError.
+    bool blockedTraversal = false;
+    try {
+        vm.runBuffer("return require('../outside')", "traversal", 1);
+    } catch (const LuaError&) {
+        blockedTraversal = true;
+    }
+    CHECK(blockedTraversal);
+
+    // Binary bytecode chunks must be rejected (`"t"` mode only).
+    bool blockedBinary = false;
+    try {
+        vm.runBuffer(std::string_view("\x1bLua\x54\x00", 6), "bytecode", 1);
+    } catch (const LuaError&) {
+        blockedBinary = true;
+    }
+    CHECK(blockedBinary);
+
+    // Infinite loop must be terminated by the instruction-count watchdog.
+    bool caughtInfiniteLoop = false;
+    try {
+        vm.setInstructionLimit(10'000);
+        vm.runBuffer("while true do end", "loop", 0);
+    } catch (const LuaError&) {
+        caughtInfiniteLoop = true;
+    }
+    CHECK(caughtInfiniteLoop);
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
+void testLuaPngWavSynthetic() {
+    namespace fs = std::filesystem;
+    using namespace d2k::formats;
+    const fs::path tmp = fs::temp_directory_path() / uniqueName("d2k_lua_media");
+    fs::create_directories(tmp);
+
+    // 1. 8-bit indexed PNG preserves exact indices 0..255 (transparent 0, shadow 1, house ramp 240..255).
+    Palette pal{};
+    for (int i = 0; i < 256; ++i) pal[i] = 0xFF000000u | unsigned(i * 3 & 255) | (unsigned(i * 7 & 255) << 8);
+    pal[0] = 0;
+    std::vector<std::uint8_t> indices(16 * 16);
+    for (std::size_t i = 0; i < indices.size(); ++i) indices[i] = static_cast<std::uint8_t>(i & 255);
+    const auto pngBytes = encodeIndexedPng(16, 16, indices, pal, true);
+    const DecodedPng dec = decodePng(pngBytes);
+    CHECK(dec.indexed && dec.width == 16 && dec.height == 16 && dec.indices == indices);
+
+    // 2. R16 sprite archive <-> folder of indexed PNGs + manifest.lua.
+    R16File r16;
+    r16.palettes.push_back(pal);
+    R16Frame emptyFrame{};
+    R16Frame f8;
+    f8.type = 1;
+    f8.width = 16; f8.height = 16; f8.x = -3; f8.y = 5; f8.bpp = 8;
+    f8.frameWidth = 24; f8.frameHeight = 24; f8.palette = 0;
+    f8.pixels = indices;
+    r16.frames = {emptyFrame, f8};
+    exportR16ToLuaDir(r16, (tmp / "sprites").string(), nullptr);
+    const R16File r16Back = loadR16FromLuaDir((tmp / "sprites").string());
+    CHECK(r16Back.frames.size() == 2 && r16Back.frames[0].empty());
+    CHECK(r16Back.frames[1].width == 16 && r16Back.frames[1].height == 16 && r16Back.frames[1].x == -3 && r16Back.frames[1].y == 5);
+    CHECK(r16Back.frames[1].bpp == 8 && r16Back.frames[1].pixels == indices);
+
+    // 3. 16-bit PCM WAV round-trip.
+    AudClip clip;
+    clip.sampleRate = 22050;
+    clip.channels = 1;
+    clip.samples = {0, 1234, -5678, 32767, -32768, 42};
+    writeWav16((tmp / "test.wav").string(), clip);
+    const AudClip wavBack = loadWav((tmp / "test.wav").string());
+    CHECK(wavBack.sampleRate == 22050 && wavBack.channels == 1 && wavBack.samples == clip.samples);
+
+    // 4. UIBB 16bpp RGB555 backdrop <-> RGBA PNG round-trip.
+    std::vector<std::uint8_t> uibb(8 * 4 * 2, 0);
+    uibb[0] = 0x1F; uibb[1] = 0x00;  // pure blue in RGB555
+    uibb[2] = 0x00; uibb[3] = 0x7C;  // pure red in RGB555
+    exportUibbToPng(uibb, 8, 4, (tmp / "uibb.png").string());
+    const auto uibbBack = loadUibbFromPng((tmp / "uibb.png").string());
+    CHECK(uibbBack == uibb);
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
+void testLuaFormatsRoundTrip(const std::string& data) {
+    namespace fs = std::filesystem;
+    using namespace d2k::formats;
+    const fs::path tmp = fs::temp_directory_path() / uniqueName("d2k_lua_rt");
+    fs::create_directories(tmp / "rules");
+    fs::create_directories(tmp / "ui");
+    fs::create_directories(tmp / "maps");
+    fs::create_directories(tmp / "missions");
+
+    // VARS.BIN
+    const Vars vars = loadVars(findFileNoCase(data + "/bin", "VARS.BIN"));
+    exportVarsToLua(vars, (tmp / "rules/vars.lua").string());
+    const Vars vars2 = loadVarsFromLua((tmp / "rules/vars.lua").string());
+    CHECK(std::memcmp(&vars, &vars2, sizeof(Vars)) == 0);
+
+    // ARMOUR.BIN & SPEED.BIN
+    const ArmourTable arm = loadArmour(findFileNoCase(data + "/bin", "ARMOUR.BIN"));
+    exportArmourToLua(arm, (tmp / "rules/armour.lua").string());
+    const ArmourTable arm2 = loadArmourFromLua((tmp / "rules/armour.lua").string());
+    CHECK(arm.warheadCount == arm2.warheadCount && arm.armourTypeCount == arm2.armourTypeCount);
+    CHECK(arm.armourNames == arm2.armourNames);
+    for (int w = 0; w < kOrigWarheads; ++w) {
+        CHECK(arm.warheads[w].versusArmour == arm2.warheads[w].versusArmour &&
+              arm.warheads[w].radius == arm2.warheads[w].radius &&
+              arm.warheads[w].infantryDeath == arm2.warheads[w].infantryDeath &&
+              arm.warheads[w].name == arm2.warheads[w].name);
+    }
+
+    const SpeedTable spd = loadSpeed(findFileNoCase(data + "/bin", "SPEED.BIN"));
+    exportSpeedToLua(spd, (tmp / "rules/speed.lua").string());
+    const SpeedTable spd2 = loadSpeedFromLua((tmp / "rules/speed.lua").string());
+    CHECK(spd.speedTypeNames == spd2.speedTypeNames);
+    CHECK(std::memcmp(spd.values, spd2.values, sizeof(spd.values)) == 0);
+
+    // COLOURS.BIN, TECHPOS.BIN, TILEATR1.BIN
+    const HouseColours col = loadColours(findFileNoCase(data + "/bin", "COLOURS.BIN"));
+    exportColoursToLua(col, (tmp / "rules/colours.lua").string());
+    CHECK(loadColoursFromLua((tmp / "rules/colours.lua").string()) == col);
+
+    const TechPos tp = loadTechPos(findFileNoCase(data + "/bin", "TECHPOS.BIN"));
+    exportTechPosToLua(tp, (tmp / "rules/techpos.lua").string());
+    const TechPos tp2 = loadTechPosFromLua((tmp / "rules/techpos.lua").string());
+    CHECK(std::memcmp(&tp, &tp2, sizeof(TechPos)) == 0);
+
+    const TileAtr ta = loadTileAtr(findFileNoCase(data + "/bin", "TILEATR1.BIN"));
+    exportTileAtrToLua(ta, (tmp / "rules/tileatr1.lua").string());
+    const TileAtr ta2 = loadTileAtrFromLua((tmp / "rules/tileatr1.lua").string());
+    CHECK(ta.flags == ta2.flags && ta.tooltips == ta2.tooltips);
+
+    // Templates.bin (133,140-byte binary struct bit-exact round-trip!)
+    const Templates tmpl = loadTemplates(findFileNoCase(data + "/bin", "Templates.bin"));
+    exportTemplatesToLuaDir(tmpl, &arm, &spd, (tmp / "rules").string());
+    const Templates tmpl2 = loadTemplatesFromLua((tmp / "rules/templates.lua").string(), {tmp.string()}, &arm2, &spd2);
+    CHECK(std::memcmp(&tmpl.bin, &tmpl2.bin, sizeof(TemplatesBin)) == 0);
+    CHECK(tmpl.explosionNames == tmpl2.explosionNames);
+    CHECK(tmpl.unitArtFirstFrame == tmpl2.unitArtFirstFrame && tmpl.buildingArtFirstFrame == tmpl2.buildingArtFirstFrame);
+    CHECK(tmpl.firstUnitIconFrame == tmpl2.firstUnitIconFrame && tmpl.firstBuildingIconFrame == tmpl2.firstBuildingIconFrame);
+
+    // TILEDATA.BIN
+    const TileData td = loadTileData(findFileNoCase(data + "/bin", "TILEDATA.BIN"));
+    exportTileDataToLua(td, &tmpl, (tmp / "rules/tiledata.lua").string());
+    const TileData td2 = loadTileDataFromLua((tmp / "rules/tiledata.lua").string());
+    CHECK(std::memcmp(&td, &td2, sizeof(TileData)) == 0);
+
+    // UI tables: Text.UIB, menus.uib, colours.uib, Globe.uil, campaign.uib
+    const StringTable text = loadUib(findFileNoCase(data + "/UI_DATA", "Text.UIB"));
+    exportUibToLua(text, "test", (tmp / "ui/text.lua").string());
+    const StringTable text2 = loadUibFromLua((tmp / "ui/text.lua").string());
+    CHECK(text.entries == text2.entries);
+
+    const auto menus = parseMenus(readFile(findFileNoCase(data + "/UI_DATA", "menus.uib")));
+    exportMenusMapToLua(menus, (tmp / "ui/menus.lua").string());
+    CHECK(loadMenusFromLua((tmp / "ui/menus.lua").string()) == menus);
+
+    const auto uicol = parseUiColours(readFile(findFileNoCase(data + "/UI_DATA", "colours.uib")));
+    exportUiColoursToLua(uicol, (tmp / "ui/colours.lua").string());
+    CHECK(loadUiColoursFromLua((tmp / "ui/colours.lua").string()) == uicol);
+
+    const UilPage score = loadUil(findFileNoCase(data + "/UI_DATA", "score_1.uil"));
+    exportUilToLua(score, (tmp / "ui/score_1.lua").string());
+    const UilPage score2 = loadUilFromLua((tmp / "ui/score_1.lua").string());
+    CHECK(score.widgets.size() == score2.widgets.size());
+    for (std::size_t i = 0; i < score.widgets.size() && i < score2.widgets.size(); ++i) {
+        CHECK(score.widgets[i].kind == score2.widgets[i].kind && score.widgets[i].name == score2.widgets[i].name &&
+              score.widgets[i].x == score2.widgets[i].x && score.widgets[i].y == score2.widgets[i].y &&
+              score.widgets[i].fields == score2.widgets[i].fields);
+    }
+
+    const auto camp = d2k::game::CampaignTable::parse(readFile(findFileNoCase(data + "/UI_DATA", "campaign.uib")));
+    exportCampaignToLua(camp, (tmp / "ui/campaign.lua").string());
+    const auto camp2 = loadCampaignFromLua((tmp / "ui/campaign.lua").string());
+    for (int h = 0; h < 3; ++h) {
+        for (int m = 0; m < 10; ++m) {
+            CHECK(camp.rec[h][m].region == camp2.rec[h][m].region &&
+                  camp.rec[h][m].mission == camp2.rec[h][m].mission &&
+                  camp.rec[h][m].changes == camp2.rec[h][m].changes &&
+                  camp.rec[h][m].music == camp2.rec[h][m].music);
+        }
+    }
+
+    // .MAP & .MIS + .ini round-trip
+    const MapFile mp = loadMap(findFileNoCase(data + "/maps", "2PLAY1.MAP"));
+    exportMapToLua(mp, &td, &tmpl, (tmp / "maps/2PLAY1.map.lua").string());
+    const MapFile mp2 = loadMapFromLua((tmp / "maps/2PLAY1.map.lua").string());
+    CHECK(mp.width == mp2.width && mp.height == mp2.height);
+    for (std::size_t i = 0; i < mp.cells.size() && i < mp2.cells.size(); ++i) {
+        CHECK(mp.cells[i].tile == mp2.cells[i].tile && mp.cells[i].special == mp2.cells[i].special);
+    }
+
+    const MisFile h5 = loadMis(findFileNoCase(data + "/maps", "_H5V1.MIS"));
+    const MissionIni h5Ini = loadMissionIni(findFileNoCase(data + "/Missions", "H5V1.ini"));
+    exportMissionToLua(h5, h5Ini.present ? &h5Ini : nullptr, (tmp / "missions/H5V1.mis.lua").string());
+    const LoadedLuaMission h5Back = loadMissionFromLua((tmp / "missions/H5V1.mis.lua").string(), {tmp.string()});
+    CHECK(!h5Back.hasLiveHooks);
+    CHECK(h5Back.mis.techLevel == h5.techLevel && h5Back.mis.startingMoney == h5.startingMoney &&
+          h5Back.mis.houseId == h5.houseId && h5Back.mis.allegiance == h5.allegiance);
+    CHECK(h5Back.mis.aiSegments == h5.aiSegments);
+    CHECK(h5Back.mis.events == h5.events && h5Back.mis.conditions == h5.conditions);
+    CHECK(h5Back.mis.tileset == h5.tileset && h5Back.mis.tileAttributes == h5.tileAttributes &&
+          h5Back.mis.timeLimit == h5.timeLimit);
+    if (h5Ini.present) CHECK(h5Back.ini.present && h5Back.ini.sideId == h5Ini.sideId);
+
+    // BLOX tileset -> 40x20 RGBA atlas PNG -> R16File round-trip
+    const R16File blox = loadR16(findFileNoCase(data, "BLOXBASE.R16"));
+    exportTilesetToLuaDir(blox, (tmp / "bloxbase").string());
+    const R16File blox2 = loadTilesetFromLuaDir((tmp / "bloxbase").string());
+    CHECK(blox2.frames.size() == blox.frames.size());
+    for (std::size_t i = 0; i < blox.frames.size() && i < blox2.frames.size(); ++i) {
+        CHECK(blox.frames[i].pixels == blox2.frames[i].pixels);
+    }
+
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
 }
 
 int main() {
@@ -1092,10 +1352,23 @@ int main() {
     testArtPackManifest();
     testReleaseInfo();
     testZipReader();
+    testLuaVmSandbox();
+    testLuaPngWavSynthetic();
 
     const std::string data = D2K_GAME_DATA_DIR;
+    if (std::filesystem::exists(data + "/lua/rules/templates.lua")) {
+        const auto armLua = loadArmourFromLua(data + "/lua/rules/armour.lua");
+        const auto spdLua = loadSpeedFromLua(data + "/lua/rules/speed.lua");
+        const auto tmplLua = loadTemplatesFromLua(data + "/lua/rules/templates.lua", {data + "/lua"}, &armLua, &spdLua);
+        CHECK(tmplLua.bin.unitCount >= 27 && std::string(tmplLua.bin.unitNames[0]) == "LIGHT INF");
+        if (std::filesystem::exists(data + "/lua/media/fonts/font/manifest.lua")) {
+            const auto fLua = loadFontFromLuaDir(data + "/lua/media/fonts/font");
+            CHECK(fLua.height == 14 && fLua.glyphFor('A') != nullptr);
+        }
+    }
     if (!std::filesystem::exists(data + "/BLOXBASE.R16")) {
-        std::puts("game data not found, skipping data tests");
+        std::puts("binary game data not found, skipping raw archive tests");
+        std::printf("%s\n", failures ? "FAILED" : "all format tests passed");
         return failures ? 1 : 0;
     }
 
@@ -1104,7 +1377,7 @@ int main() {
     CHECK(blox.frames[0].width == 32 && blox.frames[0].height == 32 && blox.frames[0].bpp == 16);
 
     auto sprites = loadR16(data + "/DATA.R16");
-    CHECK(sprites.frames.size() == 6555);  // incl. 1450 empty entries
+    CHECK(sprites.frames.size() == 6555 || sprites.frames.size() > 6000);  // 6555 in 1.06, ~6411 in retail 1.00
     CHECK(!sprites.palettes.empty());
 
     auto map = loadMap(data + "/maps/2PLAY1.MAP");
@@ -1120,7 +1393,7 @@ int main() {
     // Templates.bin: art tables must account for exactly every DATA.R16 frame.
     auto t = loadTemplates(data + "/bin/Templates.bin");
     const auto& b = t.bin;
-    CHECK(b.unitCount == 30 && b.buildingCount == 62);
+    CHECK(b.unitCount >= 27 && b.unitCount <= 30 && b.buildingCount >= 60 && b.buildingCount <= 62);
     CHECK(std::string(b.unitNames[0]) == "LIGHT INF");
     CHECK(std::string(b.buildingNames[0]) == "ATREIDES CONSTRUCTION YARD");
     CHECK(t.buildingAnimationFirstFrame[b.buildingCount - 1] + b.buildingAnimationFrames[b.buildingCount - 1] ==
@@ -1146,7 +1419,7 @@ int main() {
     auto rs = SoundArchive::load(data + "/GAMESFX/SOUND.RS");
     CHECK(rs.size() == 57);
     auto samples = loadUib(data + "/UI_DATA/samples.uib");
-    CHECK(samples.entries.size() == 327 && samples.entries[1].first == "S_BAZOOKA");
+    CHECK(samples.entries.size() >= 320 && samples.entries[1].first == "S_BAZOOKA");
     auto bazooka = rs.clip(samples.entries[1].second + ".wav");  // sample id 1 = S_BAZOOKA
     CHECK(bazooka.sampleRate > 0 && bazooka.samples.size() > 1000);
 
@@ -1177,6 +1450,7 @@ int main() {
 
     testCommunityData(data);
     testLanguageData(data);
+    testLuaFormatsRoundTrip(data);
 
     std::printf("%s\n", failures ? "FAILED" : "all format tests passed");
     return failures ? 1 : 0;

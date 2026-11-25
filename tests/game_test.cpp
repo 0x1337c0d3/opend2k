@@ -26,6 +26,7 @@
 #include "game/sound_system.hpp"
 #include "game/tables.hpp"
 #include "game/campaign.hpp"
+#include "game/lua_script.hpp"
 #include "game/world.hpp"
 
 #include <algorithm>
@@ -4661,6 +4662,223 @@ void testLighting() {
     CHECK(timeOfDayFrom(timeOfDayName(TimeOfDay::Dawn)) == TimeOfDay::Dawn);
 }
 
+// Custom factory groups (outside the hardcoded 6 vanilla queue groups) & unit prereq2 house/upgrade gating.
+void testLuaTechTreeCustomFactory() {
+    Fixture f;
+    auto& b = f.templates->bin;
+    b.buildingCount = 3;
+    b.unitCount = 4;
+
+    // Building 0 (group 42, non-standard factory!) with exit points (+1, +1) -> (+1, +2)
+    auto& fac = b.buildings[0];
+    fac.buildingGroup = 42;
+    fac.ownerHouse = 0xFF;
+    fac.hitPoints = 500;
+    fac.artWidth = 64;
+    fac.artHeight = 64;
+    fac.tilesOccupiedSolid = 0x0033;  // 2x2 top-left
+    fac.flags = building_flags::kSelectable;
+    fac.exitPoint1X = 1;
+    fac.exitPoint1Y = 1;
+    fac.exitPoint2X = 1;
+    fac.exitPoint2Y = 2;
+    fac.prereq1BuildingGroup = -1;
+    fac.prereq2BuildingGroup = -1;
+    for (int k = 0; k < 3; ++k) {
+        fac.costUpgrade[k] = 100;
+        fac.buildSpeedUpgrade[k] = 256;
+        fac.techLevelUpgrade[k] = 1;
+    }
+
+    // Building 1 (group 50, Atreides version) & Building 2 (group 50, Harkonnen version)
+    auto& labA = b.buildings[1];
+    labA.buildingGroup = 50;
+    labA.ownerHouse = 0x01;  // Atreides
+    labA.hitPoints = 400;
+    labA.artWidth = 32;
+    labA.artHeight = 32;
+    labA.tilesOccupiedSolid = 0x0001;
+    labA.flags = building_flags::kSelectable;
+    labA.prereq1BuildingGroup = -1;
+    labA.prereq2BuildingGroup = -1;
+
+    auto& labH = b.buildings[2];
+    labH = labA;
+    labH.ownerHouse = 0x02;  // Harkonnen
+
+    // Unit 3: built from custom factory group 42, requires prereq2 group 50 at upgrade level >= 1 for Atreides only!
+    auto& customUnit = b.units[3];
+    customUnit.unitGroup = 3;
+    customUnit.ownerHouse = 0xFF;
+    customUnit.cost = 100;
+    customUnit.buildSpeed = 23040;  // fast build
+    customUnit.techLevel = 1;
+    customUnit.hitPoints = 200;
+    customUnit.speed = 0x20000;
+    customUnit.speedType = 1;
+    customUnit.primaryWeapon = -1;
+    customUnit.secondaryWeapon = -1;
+    customUnit.prereq1BuildingGroup = 42;
+    customUnit.prereq1OwnerHouse = 0xFF;
+    customUnit.prereq2BuildingGroup = 50;
+    f.templates->unitPrereq2OwnerHouse[3] = 0x01;      // Atreides (house 0) only!
+    f.templates->unitPrereq2UpgradesNeeded[3] = 1;     // needs 1 upgrade on group 50
+    f.templates->recomputeTables();
+
+    World w(16, 16, f.rules(), 0);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) w.cell(x, y).flags = kRock | cell_flags::kBuildOn;
+    w.sides()[0].house = 0;  // Atreides
+    w.sides()[0].techLevel = 5;
+    w.sides()[0].cash = 5000;
+    w.sides()[1].house = 1;  // Harkonnen
+    w.sides()[1].techLevel = 5;
+    w.sides()[1].cash = 5000;
+
+    w.addBuilding(0, 0, 4, 4, false, true, true);
+    w.addBuilding(0, 1, 8, 4, false, true, true);   // Atreides owns labA (ownerHouse 0x01)
+    w.addBuilding(1, 0, 4, 10, false, true, true);
+    w.addBuilding(1, 2, 8, 10, false, true, true);  // Harkonnen owns labH (ownerHouse 0x02)
+    w.updateIcons(0);
+    w.updateIcons(1);
+
+    // Before upgrading group 50, neither side can build unit 3.
+    CHECK(w.buildableUnits(0).empty() && w.buildableUnits(1).empty());
+
+    // Upgrade group 50 to level 1 on both sides: Atreides unlocks unit 3, Harkonnen stays gated by prereq2OwnerHouse!
+    w.sides()[0].upgrades[50] = 1;
+    w.sides()[1].upgrades[50] = 1;
+    w.updateIcons(0);
+    w.updateIcons(1);
+    CHECK(w.buildableUnits(0).size() == 1 && w.buildableUnits(0)[0].type == 3);
+    CHECK(w.buildableUnits(1).empty());
+
+    // Queue and produce unit 3 out of custom factory group 42!
+    CHECK(w.orderBuildUnit(0, 3));
+    for (int t = 0; t < 15; ++t) w.tick();
+    CHECK(w.sides()[0].unitsBuilt == 1 && w.sides()[0].firstUnit != -1);
+}
+
+// Live deterministic Lua mission scripting + v11 save/load state & hash identity.
+void testLuaMissionScriptingAndSave() {
+    Fixture f;
+    std::strcpy(f.templates->bin.unitNames[kTank], "COMBAT TANK (A)");
+    std::strcpy(f.templates->bin.unitNames[kInfantry], "LIGHT INF");
+    f.templates->recomputeTables();
+
+    auto makeWorld = [&]() {
+        auto w = std::make_unique<World>(20, 20, f.rules(), 0);
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 20; ++x) w->cell(x, y).flags = kRock | cell_flags::kBuildOn;
+        w->sides()[0].house = 0;
+        w->sides()[0].cash = 1000;
+        w->sides()[1].house = 1;
+        w->sides()[1].cash = 1000;
+        return w;
+    };
+
+    // 1. Non-scripted world saves without the v11 LUAS tail.
+    {
+        auto wPlain = makeWorld();
+        wPlain->tick();
+        const auto bytes = saveWorldState(*wPlain);
+        // Must not end with "LUAS" magic or carry a Lua script.
+        CHECK(!wPlain->hasLuaScript());
+        World wPlainLoaded(20, 20, f.rules(), 0);
+        loadWorldState(wPlainLoaded, bytes);
+        CHECK(worldStateHash(*wPlain) == worldStateHash(wPlainLoaded));
+    }
+
+    // 2. Full lifecycle hooks + deterministic RNG + world.state nested table save/load hash identity.
+    const std::string script = R"LUA(
+        return {
+            state = {
+                started = false,
+                kills = 0,
+                steps = 0,
+                nested = { label = "arrakis", rolls = {} },
+            },
+            on_start = function(world)
+                world.state.started = true
+                world:add_credits(0, 500)
+                local u0 = world:spawn_unit(0, "COMBAT TANK (A)", 3, 3, 7)
+                local u1 = world:spawn_unit(1, "LIGHT INF", 10, 10, 9)
+                world.state.tank = u0
+                world.state.victim = u1
+                world:order_move(0, u0, 7, 3)
+                world:message("Script started!")
+            end,
+            on_tick = function(world, tick)
+                world.state.nested.rolls[#world.state.nested.rolls + 1] = world:random(1, 10000)
+                if tick == 12 then
+                    world:damage_unit(1, world.state.victim, 999)
+                end
+                if tick == 35 and world.state.kills == 1 and world.state.steps > 0 then
+                    world:win()
+                end
+            end,
+            on_unit_destroyed = function(world, u)
+                if u.side == 1 and u.tag == 9 then
+                    world.state.kills = world.state.kills + 1
+                end
+            end,
+            on_tile_entered = function(world, u, x, y)
+                if u.side == 0 and u.tag == 7 then
+                    world.state.steps = world.state.steps + 1
+                end
+            end,
+        }
+    )LUA";
+
+    auto wContinuous = makeWorld();
+    std::string err;
+    CHECK(wContinuous->loadLuaMissionScriptBuffer(script, "test_mis.lua", {}, /*callOnStart=*/true, &err));
+    CHECK(err.empty() && wContinuous->hasLuaScript());
+    CHECK(wContinuous->credits(0) == 1500);
+    CHECK(!wContinuous->messages().empty());
+    const std::string* msg = wContinuous->customMessageText(wContinuous->messages().front().textId);
+    CHECK(msg && *msg == "Script started!");
+
+    auto wSplit = makeWorld();
+    CHECK(wSplit->loadLuaMissionScriptBuffer(script, "test_mis.lua", {}, /*callOnStart=*/true, &err));
+    CHECK(worldStateHash(*wContinuous) == worldStateHash(*wSplit));
+
+    // Run 18 ticks on both; save wSplit at tick 18, load into a fresh wRestored, then run to tick 36!
+    for (int t = 0; t < 18; ++t) {
+        wContinuous->tick();
+        wSplit->tick();
+    }
+    CHECK(worldStateHash(*wContinuous) == worldStateHash(*wSplit));
+
+    SaveMeta meta;
+    meta.map = "TEST.MAP";
+    const auto saveFile = writeSaveFile(meta, *wSplit);
+    std::span<const std::uint8_t> worldSec;
+    const SaveMeta loadedMeta = readSaveFile(saveFile, worldSec);
+    CHECK(loadedMeta.version == kSaveVersion);
+
+    auto wRestored = makeWorld();
+    CHECK(wRestored->loadLuaMissionScriptBuffer(script, "test_mis.lua", {}, /*callOnStart=*/false, &err));
+    loadWorldState(*wRestored, worldSec, loadedMeta.version);
+    CHECK(worldStateHash(*wRestored) == worldStateHash(*wContinuous));
+
+    for (int t = 18; t < 36; ++t) {
+        wContinuous->tick();
+        wRestored->tick();
+    }
+    CHECK(wContinuous->gameEndState() == GameEnd::Won);
+    CHECK(wRestored->gameEndState() == GameEnd::Won);
+    CHECK(worldStateHash(*wRestored) == worldStateHash(*wContinuous));
+
+    // 3. Runaway infinite loop inside a hook is caught by the 250k instruction watchdog without crashing tick().
+    auto wRunaway = makeWorld();
+    CHECK(wRunaway->loadLuaMissionScriptBuffer(
+        "return { on_tick = function(world, t) while true do end end }", "runaway.lua", {}, true, &err));
+    wRunaway->tick();
+    CHECK(!wRunaway->luaScript()->lastError().empty());
+    CHECK(!wRunaway->messages().empty());
+}
+
 int main() {
     if (std::getenv("D2K_TEST_EXT_ONLY")) {  // quick run of the extended-event tests
         if (std::getenv("D2K_EXT_SCAN")) { scanExtendedMissions(); return 0; }
@@ -4765,6 +4983,8 @@ int main() {
     testPlayAs();
     testResolution3D();
     testLightGrid();
+    testLuaTechTreeCustomFactory();
+    testLuaMissionScriptingAndSave();
     std::printf("%s\n", failures ? "FAILED" : "all game tests passed");
     return failures ? 1 : 0;
 }

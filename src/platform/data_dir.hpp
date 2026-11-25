@@ -6,7 +6,10 @@
 
 namespace d2k::platform {
 
-// True if `dir` looks like the game's data folder (DATA.R16 and bin/Templates.bin present).
+// True if `dir` contains the original binary archives (DATA.R16 and bin/Templates.bin).
+bool hasBinaryDataDir(const std::string& dir);
+
+// True if `dir` looks like the game's data folder (either original binary archives or unpacked lua/).
 bool isDataDir(const std::string& dir);
 
 // Accepts either the data folder itself or a folder containing it ("Dune 2000" or its parent);

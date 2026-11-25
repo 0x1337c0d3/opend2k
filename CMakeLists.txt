@@ -90,6 +90,11 @@ add_library(d2k_core STATIC
     src/formats/artpack_manifest.cpp
     src/formats/json.cpp
     src/formats/release_info.cpp
+    src/formats/lua_vm.cpp
+    src/formats/png_wav_io.cpp
+    src/formats/lua_rules.cpp
+    src/formats/lua_ui.cpp
+    src/formats/lua_map_mis.cpp
     src/game/scenario.cpp
     src/game/world.cpp
     src/render/lighting.cpp  # pure (no SDL): the time of day model, tested by game_test
@@ -117,8 +122,17 @@ add_library(d2k_core STATIC
     src/game/savegame.cpp
     src/game/save_check.cpp
     src/game/campaign.cpp
+    src/game/lua_script.cpp
 )
 target_include_directories(d2k_core PUBLIC src)
+
+# Embedded Lua 5.4.7 single-file amalgamation (PUC-Rio, MIT license; third_party/lua).
+add_library(d2k_lua STATIC third_party/lua/onelua.c)
+target_include_directories(d2k_lua PUBLIC third_party/lua)
+if(NOT MSVC)
+    target_compile_options(d2k_lua PRIVATE -O2)
+endif()
+target_link_libraries(d2k_core PRIVATE d2k_lua)
 
 # LZMA SDK decoder (Igor Pavlov, public domain) for NSIS installers (src/formats/nsis.cpp).
 add_library(d2k_lzma STATIC third_party/lzma/LzmaDec.c)
@@ -127,17 +141,17 @@ if(NOT MSVC)
     target_compile_options(d2k_lzma PRIVATE -O2)  # fast unpacking even in Debug builds
 endif()
 target_link_libraries(d2k_core PRIVATE d2k_lzma)
-# Optional zlib for deflate-compressed NSIS installers (Gruntmods uses LZMA).
+# zlib for lossless PNG sprite/tileset I/O (src/formats/png_wav_io.cpp) and deflate NSIS installers.
 if(D2K_IOS)
     # iOS: the SDK's libz by name (an absolute .tbd path would pin the device SDK in Simulator builds).
     target_link_libraries(d2k_core PRIVATE z)
     target_compile_definitions(d2k_core PRIVATE D2K_HAVE_ZLIB=1)
 else()
-    # macOS / Linux have a system zlib; Windows usually not (then deflate installers are refused,
-    # the Gruntmods installers are LZMA and still work). D2K_FETCH_ZLIB=ON builds zlib from source.
-    option(D2K_FETCH_ZLIB "Download and build zlib when it is not installed (deflate NSIS installers)" OFF)
-    find_package(ZLIB QUIET)
-    if(NOT ZLIB_FOUND AND D2K_FETCH_ZLIB)
+    option(D2K_FETCH_ZLIB "Always download and build zlib instead of using an installed one" OFF)
+    if(NOT D2K_FETCH_ZLIB)
+        find_package(ZLIB QUIET)
+    endif()
+    if(NOT ZLIB_FOUND)
         include(cmake/FetchZLIB.cmake)
     endif()
 endif()
@@ -164,6 +178,7 @@ set(D2K_APP_SOURCES
     src/platform/original_community.cpp
     src/platform/data_dir.cpp
     src/platform/installer_import.cpp
+    src/platform/lua_export.cpp
     src/platform/language.cpp
     src/platform/game_data.cpp
     src/platform/game_options.cpp

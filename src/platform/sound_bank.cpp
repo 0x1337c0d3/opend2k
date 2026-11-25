@@ -1,10 +1,14 @@
 #include "platform/sound_bank.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
+#include "formats/png_wav_io.hpp"
 #include "platform/audio.hpp"
 #include "platform/language.hpp"
 
 #include <cstdlib>
+#include <filesystem>
 
 #include <SDL3/SDL.h>
 
@@ -18,8 +22,12 @@ SoundBank::SoundBank(const std::string& dataDir) : dataDir_(dataDir) {
     const char* env = std::getenv("D2K_SOUND_LOG");
     logFiles_ = env && *env && *env != '0';
     try {
-        const auto uib = findFileNoCase(dataDir + "/UI_DATA", "samples.uib");
-        if (!uib.empty()) samples_ = formats::loadUib(uib);
+        if (const std::string lp = formats::findLuaFile(dataDir, "ui/samples.lua"); !lp.empty()) {
+            samples_ = formats::loadUibFromLua(lp);
+        } else {
+            const auto uib = findFileNoCase(dataDir + "/UI_DATA", "samples.uib");
+            if (!uib.empty()) samples_ = formats::loadUib(uib);
+        }
         // The speech language's folder (platform/language.hpp) first: its AUDs and SOUND.RS.
         voicesDir_ = activeLanguage().voicesDir;
         if (const std::string& img = activeLanguage().ps1Speech; !img.empty()) {
@@ -27,8 +35,14 @@ SoundBank::SoundBank(const std::string& dataDir) : dataDir_(dataDir) {
             if (!ps1_->open(img)) SDL_Log("PS1 speech %s: %s", img.c_str(), ps1_->error().c_str());
         }
         auto rs = voicesDir_.empty() ? std::string() : findFileNoCase(voicesDir_, "SOUND.RS");
-        if (rs.empty()) rs = findFileNoCase(dataDir + "/GAMESFX", "SOUND.RS");
-        if (!rs.empty()) archive_ = formats::SoundArchive::load(rs);
+        if (!rs.empty()) {
+            archive_ = formats::SoundArchive::load(rs);
+        } else if (const std::string lrs = formats::findLuaFile(dataDir, "media/audio/sound_rs/manifest.lua"); !lrs.empty()) {
+            archive_ = formats::SoundArchive::loadFromDir(std::filesystem::path(lrs).parent_path().string());
+        } else {
+            rs = findFileNoCase(dataDir + "/GAMESFX", "SOUND.RS");
+            if (!rs.empty()) archive_ = formats::SoundArchive::load(rs);
+        }
     } catch (const std::exception& e) {
         SDL_Log("Sound data unavailable: %s", e.what());
     }
@@ -71,10 +85,16 @@ bool SoundBank::setOverlay(const std::string& modsData) {
     if (modsData.empty()) return true;
     using formats::findFileNoCase;
     try {
-        if (const auto ui = findFileNoCase(modsData, "UI_DATA"); !ui.empty())
+        if (const std::string lp = formats::findLuaFile(modsData, "", "ui/samples.lua"); !lp.empty()) {
+            samples_ = formats::loadUibFromLua(lp);
+        } else if (const auto ui = findFileNoCase(modsData, "UI_DATA"); !ui.empty()) {
             if (const auto uib = findFileNoCase(ui, "samples.uib"); !uib.empty()) samples_ = formats::loadUib(uib);
-        if (const auto sfx = findFileNoCase(modsData, "GAMESFX"); !sfx.empty())
+        }
+        if (const std::string lrs = formats::findLuaFile(modsData, "", "media/audio/sound_rs/manifest.lua"); !lrs.empty()) {
+            overlayArchive_ = formats::SoundArchive::loadFromDir(std::filesystem::path(lrs).parent_path().string());
+        } else if (const auto sfx = findFileNoCase(modsData, "GAMESFX"); !sfx.empty()) {
             if (const auto rs = findFileNoCase(sfx, "SOUND.RS"); !rs.empty()) overlayArchive_ = formats::SoundArchive::load(rs);
+        }
     } catch (const std::exception& e) {
         SDL_Log("Mission sounds %s: %s", modsData.c_str(), e.what());
     }
@@ -97,6 +117,9 @@ const formats::AudClip* SoundBank::resolveLocked(const std::string& file) {
             if (overlayArchive_ && overlayArchive_->contains(file + ".wav")) {
                 clip = overlayArchive_->clip(file + ".wav");
                 source = "mods SOUND.RS";
+            } else if (const std::string lw = formats::findLuaFile(overlay_, "", "media/audio/gamesfx/" + file + ".wav"); !lw.empty()) {
+                clip = formats::loadWav(lw);
+                source = lw;
             } else {
                 for (const char* dir : {"GAMESFX", "GAMESFXEng"}) {
                     const auto d = formats::findFileNoCase(overlay_, dir);
@@ -116,8 +139,7 @@ const formats::AudClip* SoundBank::resolveLocked(const std::string& file) {
             clip = archive_->clip(file + ".wav");
             source = "SOUND.RS";
         } else {
-            // Translation voices first, then the game's own. Some translations ship 1-second silent
-            // placeholders (the Stream dub's *_MAP* and *_PRMRY lines): skip those so the original plays.
+            // Translation voices first, then unpacked Lua WAVs, then the game's own AUDs.
             auto silent = [](const formats::AudClip& c) {
                 for (std::int16_t v : c.samples)
                     if (v > 64 || v < -64) return false;
@@ -125,11 +147,15 @@ const formats::AudClip* SoundBank::resolveLocked(const std::string& file) {
             };
             std::vector<std::string> candidates;
             if (!voicesDir_.empty()) candidates.push_back(formats::findFileNoCase(voicesDir_, file + ".aud"));
+            if (const std::string lw = formats::findLuaFile(dataDir_, "media/audio/gamesfx/" + file + ".wav"); !lw.empty())
+                candidates.push_back(lw);
             for (const char* dir : {"/GAMESFX", "/GAMESFXEng"})
                 candidates.push_back(formats::findFileNoCase(dataDir_ + dir, file + ".aud"));
             for (const auto& path : candidates) {
                 if (path.empty()) continue;
-                auto c = formats::loadAud(path);
+                const bool isWav = path.size() > 4 &&
+                                   (path.substr(path.size() - 4) == ".wav" || path.substr(path.size() - 4) == ".WAV");
+                auto c = isWav ? formats::loadWav(path) : formats::loadAud(path);
                 if (silent(c) && &path != &candidates.back()) continue;
                 clip = std::move(c);
                 source = path;

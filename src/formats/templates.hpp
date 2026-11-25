@@ -210,7 +210,11 @@ struct Templates {
     std::vector<int> buildingAnimationFirstFrame;
     int unitHouseVersion[kMaxUnitTypes][8];         // [unitGroup][house] -> unit index, -1 none
     int buildingHouseVersion[kMaxBuildingTypes][8]; // [buildingGroup][house] -> building index
+    // Optional Lua tech-tree extensions for units (0 = vanilla: any house, 0 upgrades).
+    std::uint8_t unitPrereq2OwnerHouse[kMaxUnitTypes]{};
+    std::uint8_t unitPrereq2UpgradesNeeded[kMaxUnitTypes]{};
 
+    void recomputeTables();
     const UnitTemplate* unitFor(int group, int house) const;
     const BuildingTemplate* buildingFor(int group, int house) const;
     std::string unitName(int index) const { return bin.unitNames[index]; }

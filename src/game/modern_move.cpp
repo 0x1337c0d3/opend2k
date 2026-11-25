@@ -537,6 +537,7 @@ void World::modernEnterCell(Unit& u, int nx, int ny) {
     if (vehicleAt_.size() == cells_.size())
         vehicleAt_[std::size_t(ny) * std::size_t(width_) + std::size_t(nx)] = ((u.side << 16) | u.index) + 1;
     if ((to & kCrate) && pickupCrate(u)) u.mm.goalTileX = -1;  // units crate: re-plan round the new units
+    if (luaScript_) notifyTileEntered(u);
 }
 
 // ---------------------------------------------------------------------------------------

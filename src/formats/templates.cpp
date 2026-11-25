@@ -80,6 +80,11 @@ void computeHouseVersions(Templates& t) {
 
 }  // namespace
 
+void Templates::recomputeTables() {
+    computeImageIndexes(*this);
+    computeHouseVersions(*this);
+}
+
 const UnitTemplate* Templates::unitFor(int group, int house) const {
     if (group < 0 || group >= kMaxUnitTypes || house < 0 || house >= 8) return nullptr;
     const int i = unitHouseVersion[group][house];

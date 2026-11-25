@@ -1,10 +1,13 @@
 #include "render/map_preview.hpp"
 
+#include "formats/png_wav_io.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <filesystem>
 
 namespace d2k::render {
 
@@ -17,7 +20,10 @@ void MapPreview::build(const formats::MapFile& map, const std::string& tilesetPa
     if (it == tileColours_.end()) {
         std::vector<formats::Rgba> colours;
         try {
-            const auto tiles = formats::loadR16(tilesetPath);
+            const bool isLuaManifest = tilesetPath.size() > 4 && tilesetPath.substr(tilesetPath.size() - 4) == ".lua";
+            const auto tiles = isLuaManifest
+                                   ? formats::loadTilesetFromLuaDir(std::filesystem::path(tilesetPath).parent_path().string())
+                                   : formats::loadR16(tilesetPath);
             colours.resize(tiles.frames.size(), 0xFF000000u);
             for (std::size_t i = 0; i < tiles.frames.size(); ++i) {
                 const auto px = formats::decodeFrame(tiles, tiles.frames[i], false);

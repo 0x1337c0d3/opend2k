@@ -63,7 +63,7 @@ public:
 
 private:
     SDL_Renderer* r_;
-    std::string gfxDir_, dataUiDir_;
+    std::string dataDir_, gfxDir_, dataUiDir_;
     const formats::StringTable* text_ = nullptr;
     bool smooth_ = false;
     std::unordered_map<std::string, std::unique_ptr<render::Texture>> images_;

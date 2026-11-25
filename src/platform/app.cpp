@@ -11,9 +11,12 @@
 #include "render/ui_text.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_vm.hpp"
+#include "formats/png_wav_io.hpp"
 #include "platform/audio.hpp"
 #include "platform/data_dir.hpp"
 #include "platform/installer_import.hpp"
+#include "platform/lua_export.hpp"
 #include "platform/language.hpp"
 #include "platform/menu.hpp"
 #include "platform/movies.hpp"
@@ -67,12 +70,13 @@ void logMapSummary(const GameData& g) {
 }  // namespace
 
 App::App(Options opt) : opt_(std::move(opt)) {
+    formats::luaOverlayEnabled() = !opt_.noLua;
     // Test / one-frame / recording runs never move a pre-0.0.3 user folder (user_data.hpp).
-    if (opt_.smoke || !opt_.menuScreenshot.empty() || opt_.simtest || opt_.soundTest || !opt_.renderPreviews.empty() ||
+    if (opt_.smoke || !opt_.menuScreenshot.empty() || opt_.simtest || opt_.soundTest || opt_.exportLua || !opt_.renderPreviews.empty() ||
         !opt_.screenshot.empty() || !opt_.recordDir.empty())
         platform::migrationAllowed() = false;
     settings_ = Settings::load();
-    persist_ = !opt_.smoke && opt_.menuScreenshot.empty() && !opt_.simtest && !opt_.soundTest && opt_.renderPreviews.empty();
+    persist_ = !opt_.smoke && opt_.menuScreenshot.empty() && !opt_.simtest && !opt_.soundTest && !opt_.exportLua && opt_.renderPreviews.empty();
     // --render-previews: exactly one art pack (--preview-pack, else the installed opend2k-redesign) is
     // visible, from a temporary folder holding a link to it, so the Art row's values are "original",
     // "upscaled" and that pack - what a player with the released pack sees.
@@ -681,7 +685,12 @@ bool App::loadData(const std::string& dir) {
     movies_->setData(dir);
     // The original cursors replace the system cursor while it is over the window.
     try {
-        cursor_ = std::make_unique<render::CursorRenderer>(renderer_, formats::findFileNoCase(dir, "MOUSE.R16"));
+        if (const std::string lm = formats::findLuaFile(dir, "media/sprites/mouse/manifest.lua"); !lm.empty()) {
+            cursor_ = std::make_unique<render::CursorRenderer>(
+                renderer_, formats::loadR16FromLuaDir(std::filesystem::path(lm).parent_path().string()));
+        } else {
+            cursor_ = std::make_unique<render::CursorRenderer>(renderer_, formats::findFileNoCase(dir, "MOUSE.R16"));
+        }
         SDL_HideCursor();
     } catch (const std::exception& e) {
         SDL_Log("Cursors: %s (using the system cursor)", e.what());
@@ -1040,11 +1049,39 @@ void App::startupMovie() {
     }
 }
 
+int App::runExportLua() {
+    const std::string dir = discoverDataDir(opt_.dataDir, settings_.dataDir);
+    if (dir.empty()) {
+        SDL_Log("Failed to export Lua data: no Dune 2000 data folder found (use --data DIR)");
+        return 1;
+    }
+    const std::string out = opt_.exportLuaDir.empty() ? (std::filesystem::path(dir) / "lua").string() : opt_.exportLuaDir;
+    SDL_Log("Exporting %s from %s -> %s ...",
+            opt_.exportLuaRulesOnly ? "Lua rules, UI, maps & missions" : "full Lua game data & PNG/WAV media",
+            dir.c_str(), out.c_str());
+    int lastDecile = -1;
+    const LuaExportResult r = exportGameDataToLua(dir, out, opt_.exportLuaRulesOnly, [&](const LuaExportProgress& p) {
+        const int d = p.total ? int(p.done * 10 / p.total) : 0;
+        if (d != lastDecile) {
+            lastDecile = d;
+            SDL_Log("  %3d%%  (%zu/%zu)  %s", d * 10, p.done, p.total, p.current.c_str());
+        }
+        return true;
+    });
+    if (!r.ok) {
+        SDL_Log("Lua export failed: %s", r.error.c_str());
+        return 1;
+    }
+    SDL_Log("Exported %zu files in %.2f s -> %s", r.filesWritten, r.seconds, r.outDir.c_str());
+    return 0;
+}
+
 int App::run() {
     if (!opt_.installFrom.empty()) {
         const int rc = runInstallFrom();
         if (rc != 0 || opt_.installOnly) return rc;
     }
+    if (opt_.exportLua) return runExportLua();
     if (opt_.updateCheck) return AppUpdateChecker::instance().runBlocking([](const std::string& l) { SDL_Log("%s", l.c_str()); });
     if (opt_.artpackCheck || opt_.artpackInstall)
         return ArtPackDownloader::instance().runBlocking(opt_.artpackInstall, [](const std::string& l) { SDL_Log("%s", l.c_str()); });

@@ -9,6 +9,7 @@
 #include "platform/community_menu.hpp"
 #include "platform/game_data.hpp"
 #include "platform/installer_import.hpp"
+#include "platform/lua_export.hpp"
 #include "platform/original_menus.hpp"
 #include "platform/saves.hpp"
 #include "render/image.hpp"
@@ -274,6 +275,8 @@ private:
     bool translationPicked_ = false;
     std::unique_ptr<InstallerImportTask> import_;
     bool importCancelled_ = false;
+    std::unique_ptr<LuaExportTask> luaExport_;
+    bool luaExportCancelled_ = false;
     bool previewImport_ = false;  // --menu-page datadir-progress (screenshot of the progress view)
     std::string importInfo_;      // e.g. "Added 43 cutscene files"
 };

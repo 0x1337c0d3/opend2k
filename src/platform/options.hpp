@@ -159,6 +159,14 @@ struct Options {
     // --sound-test: log where a set of speech samples (mentat lines, unit voices) come from in the
     // active language, then exit (no window).
     bool soundTest = false;
+    // Lua game data pipeline (platform/lua_export.hpp, docs/lua-modding.md):
+    // --export-lua [DIR] unpacks binary rules, maps, missions, UI tables, PNG sprites & WAV audio
+    // into <dataDir>/lua (or DIR) and exits; --export-lua-rules-only skips PNG/WAV media;
+    // --no-lua bypasses <dataDir>/lua/ overlays to force original binary loading.
+    bool exportLua = false;
+    bool exportLuaRulesOnly = false;
+    std::string exportLuaDir;
+    bool noLua = false;
 
     // Map used when a headless/one-frame mode is requested without --map (the old default).
     static constexpr const char* kDefaultMap = "2PLAY1.MAP";

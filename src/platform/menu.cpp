@@ -3,6 +3,8 @@
 #include "platform/pointer.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_map_mis.hpp"
+#include "formats/lua_vm.hpp"
 #include "formats/map.hpp"
 #include "platform/data_dir.hpp"
 #include "platform/app_update.hpp"
@@ -110,19 +112,31 @@ void Menu::setData(const std::string& dataDir) {
     dataDir_ = dataDir;
     previewFor_ = -1;
     if (dataDir.empty()) return;
+    std::error_code ec;
+    const std::string luaGfx = dataDir + "/lua/media/ui_gfx";
+    const bool useLuaGfx = formats::luaOverlayEnabled() && std::filesystem::is_directory(luaGfx, ec);
     const std::string gfx = formats::findFileNoCase(dataDir, "UI_GFX");
-    const std::string d = gfx.empty() ? dataDir + "/UI_GFX" : gfx;
+    const std::string binD = gfx.empty() ? dataDir + "/UI_GFX" : gfx;
+    auto loadUiTex = [&](const char* name) -> render::Texture {
+        if (useLuaGfx) {
+            if (auto t = render::Texture::load(r_, luaGfx, name); t) return t;
+        }
+        return render::Texture::load(r_, binD, name);
+    };
     // The language's own title art (the Russian translation's UI_gfx) first.
     const std::string& over = uiGfxOverlayDir();
-    title_ = render::Texture::load(r_, !over.empty() && !formats::findFileNoCase(over, "Title.tga").empty() ? over : d, "Title.tga");
-    multi_ = render::Texture::load(r_, d, "MULTIUI.TGA");
-    back_ = render::Texture::load(r_, d, "back.tga");
-    acct_[0] = render::Texture::load(r_, d, "AACCT.TGA");
-    acct_[1] = render::Texture::load(r_, d, "HACCT.TGA");
-    acct_[2] = render::Texture::load(r_, d, "OACCT.TGA");
-    logo_[0] = render::Texture::load(r_, d, "ATLOGO.BMP");
-    logo_[1] = render::Texture::load(r_, d, "HKLOGO.BMP");
-    logo_[2] = render::Texture::load(r_, d, "ORLOGO.BMP");
+    if (!over.empty() && !formats::findFileNoCase(over, "Title.tga").empty())
+        title_ = render::Texture::load(r_, over, "Title.tga");
+    else
+        title_ = loadUiTex("Title.tga");
+    multi_ = loadUiTex("MULTIUI.TGA");
+    back_ = loadUiTex("back.tga");
+    acct_[0] = loadUiTex("AACCT.TGA");
+    acct_[1] = loadUiTex("HACCT.TGA");
+    acct_[2] = loadUiTex("OACCT.TGA");
+    logo_[0] = loadUiTex("ATLOGO.BMP");
+    logo_[1] = loadUiTex("HKLOGO.BMP");
+    logo_[2] = loadUiTex("ORLOGO.BMP");
     catalog_ = Catalog::load(dataDir);
     loadCommunityProgress();
     campaign_->setData(dataDir, &catalog_);
@@ -961,9 +975,16 @@ void Menu::refreshPreview() {
     if (previewFor_ == mapSel_ || mapSel_ < 0 || mapSel_ >= int(catalog_.skirmish.size())) return;
     previewFor_ = mapSel_;
     try {
-        const auto map = formats::loadMap(formats::findFileNoCase(dataDir_ + "/maps", catalog_.skirmish[mapSel_].file));
+        const std::string& file = catalog_.skirmish[mapSel_].file;
+        const std::string stem = std::filesystem::path(file).stem().string();
+        formats::MapFile map;
+        if (const std::string lm = formats::findLuaFile(dataDir_, "maps/" + stem + ".map.lua"); !lm.empty())
+            map = formats::loadMapFromLua(lm);
+        else
+            map = formats::loadMap(formats::findFileNoCase(dataDir_ + "/maps", file));
         // Preview with the _SPAWN.MIS tileset (BLOXBGBS); good enough for the overview colours.
-        std::string tiles = formats::findFileNoCase(dataDir_, "BLOXBGBS.R16");
+        std::string tiles = formats::findLuaFile(dataDir_, "media/tilesets/bloxbgbs/manifest.lua");
+        if (tiles.empty()) tiles = formats::findFileNoCase(dataDir_, "BLOXBGBS.R16");
         preview_.build(map, tiles);
     } catch (const std::exception& e) {
         SDL_Log("Map preview: %s", e.what());
@@ -1573,6 +1594,48 @@ MenuResult Menu::pageDataDir() {
         bw = std::min(float(w) * 0.6f, std::max(bw, std::round(320 * dp())));
     }
 
+    if (luaExport_) {
+        const float frac = luaExport_->fraction();
+        const std::size_t done = luaExport_->filesDone(), total = luaExport_->filesTotal();
+        const std::string cur = luaExport_->currentFile();
+        ui_.text(tr(luaExport_->rulesOnly() ? "Exporting Lua rules, maps & missions..."
+                                            : "Exporting editable Lua data & PNG/WAV media..."),
+                 cx, y, theme::kText, s, Align::Centre);
+        y += ui_.textHeight(s) + 14 * s;
+        const SDL_FRect bar{cx - 220 * s, y, 440 * s, 14 * s};
+        ui_.fill(bar, Colour{0, 0, 0, 160});
+        ui_.fill({bar.x, bar.y, bar.w * std::clamp(frac, 0.f, 1.f), bar.h}, theme::kAccent);
+        ui_.outline(bar, theme::kEdge);
+        y += bar.h + 10 * s;
+        ui_.text(trf("%d%%   %d / %d items", int(frac * 100 + 0.5f), int(done), int(total)),
+                 cx, y, theme::kDim, s, Align::Centre);
+        y += ui_.textHeight(s) + 6 * s;
+        ui_.text(ui_.ellipsize(cur, w - 80.f, s), cx, y, theme::kDim, s, Align::Centre);
+        y += ui_.textHeight(s) + 20 * s;
+        const bool cancelling = luaExportCancelled_;
+        if (ui_.button({cx - bw / 2, y, bw, bh}, cancelling ? tr("Cancelling...") : tr("Cancel"), ButtonStyle::Normal, !cancelling) ||
+            ui_.takeBack()) {
+            luaExport_->cancel();
+            luaExportCancelled_ = true;
+        }
+        if (luaExport_->finished()) {
+            const LuaExportResult r = luaExport_->result();
+            luaExport_.reset();
+            luaExportCancelled_ = false;
+            if (r.cancelled) {
+                importInfo_ = tr("Lua export cancelled");
+            } else if (!r.ok) {
+                dataDirError = r.error;
+            } else {
+                dataDirError.clear();
+                importInfo_ = trf("Exported %d files to lua/", int(r.filesWritten));
+                res.kind = MenuResult::DataDirChosen;
+                res.dataDir = dataDir_;
+            }
+        }
+        return res;
+    }
+
     if (import_ || previewImport_) {
         const bool preview = !import_;
         const std::string name = preview ? "Dune 2000 Gruntmods Edition 1.6.7.exe"
@@ -1722,7 +1785,21 @@ MenuResult Menu::pageDataDir() {
             if (ui_.button({cx - bw - 8 * s, y, bw, bh}, tr("Translation folder..."))) requestTranslation();
             if (ui_.button({cx + 8 * s, y, bw, bh}, tr("No translation folder"), ButtonStyle::Normal, !settings_.translationDir.empty()))
                 settings_.translationDir.clear();
-            y += bh + 10 * s;
+            y += bh + 8 * s;
+            const bool canExportLua = hasBinaryDataDir(dataDir_);
+            if (ui_.button({cx - bw - 8 * s, y, bw, bh}, tr("Export Lua data"), ButtonStyle::Normal, canExportLua)) {
+                dataDirError.clear();
+                importInfo_.clear();
+                luaExportCancelled_ = false;
+                luaExport_ = std::make_unique<LuaExportTask>(dataDir_, std::string{}, false);
+            }
+            if (ui_.button({cx + 8 * s, y, bw, bh}, tr("Export Lua (rules only)"), ButtonStyle::Normal, canExportLua)) {
+                dataDirError.clear();
+                importInfo_.clear();
+                luaExportCancelled_ = false;
+                luaExport_ = std::make_unique<LuaExportTask>(dataDir_, std::string{}, true);
+            }
+            y += bh + 8 * s;
         }
     }
     if constexpr (!kTouchPlatform) {

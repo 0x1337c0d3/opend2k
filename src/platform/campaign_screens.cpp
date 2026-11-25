@@ -1,6 +1,8 @@
 #include "platform/campaign_screens.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
 #include "platform/ingame_pages.hpp"
 #include "platform/movies.hpp"
 #include "platform/saves.hpp"
@@ -63,10 +65,14 @@ void CampaignScreens::setData(const std::string& dataDir, const Catalog* catalog
     dialogOpen_ = false;
     table_ = {};
     if (dataDir.empty()) return;
-    const std::string ui = formats::findFileNoCase(dataDir, "UI_DATA");
-    const std::string path = ui.empty() ? std::string() : formats::findFileNoCase(ui, "campaign.uib");
     try {
-        if (!path.empty()) table_ = game::CampaignTable::parse(formats::readFile(path));
+        if (const std::string lp = formats::findLuaFile(dataDir, "ui/campaign.lua"); !lp.empty()) {
+            table_ = formats::loadCampaignFromLua(lp);
+        } else {
+            const std::string ui = formats::findFileNoCase(dataDir, "UI_DATA");
+            const std::string path = ui.empty() ? std::string() : formats::findFileNoCase(ui, "campaign.uib");
+            if (!path.empty()) table_ = game::CampaignTable::parse(formats::readFile(path));
+        }
     } catch (const std::exception& e) {
         SDL_Log("campaign.uib: %s", e.what());
     }

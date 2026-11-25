@@ -1,6 +1,7 @@
 #include "render/image.hpp"
 
 #include "formats/io.hpp"
+#include "formats/png_wav_io.hpp"
 #include "formats/tga.hpp"
 
 #include <SDL3/SDL.h>
@@ -28,15 +29,30 @@ Texture& Texture::operator=(Texture&& o) noexcept {
 
 Texture Texture::load(SDL_Renderer* r, const std::string& dir, const std::string& name, bool linear, bool magentaKey) {
     Texture t;
-    const std::string path = formats::findFileNoCase(dir, name);
+    std::string path = formats::findFileNoCase(dir, name);
+    if (path.empty()) {
+        const std::string stem = std::filesystem::path(name).stem().string();
+        if (!stem.empty()) path = formats::findFileNoCase(dir, stem + ".png");
+    }
     if (path.empty()) {
         SDL_Log("UI image %s not found", name.c_str());
         return t;
     }
-    std::string ext = path.size() > 4 ? path.substr(path.size() - 4) : "";
+    std::string ext = std::filesystem::path(path).extension().string();
     for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     try {
-        if (ext == ".tga") {
+        if (ext == ".png") {
+            auto img = formats::loadPng(path);
+            if (magentaKey) {
+                for (auto& px : img.rgba) {
+                    if (px == 0xFFFF00FFu) px = 0x00000000u;
+                }
+            }
+            t.tex_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, img.width, img.height);
+            if (t.tex_) SDL_UpdateTexture(t.tex_, nullptr, img.rgba.data(), img.width * 4);
+            t.w_ = img.width;
+            t.h_ = img.height;
+        } else if (ext == ".tga") {
             const auto img = formats::loadTga(path);
             t.tex_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, img.width, img.height);
             if (t.tex_) SDL_UpdateTexture(t.tex_, nullptr, img.pixels.data(), img.width * 4);

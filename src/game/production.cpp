@@ -204,7 +204,12 @@ void World::updateIcons(int side) {
             if (t.prereq1OwnerHouse & housesOf(t.prereq1BuildingGroup)) ok = true;
             if (upgradesOf(t.prereq1BuildingGroup) < t.prereq1UpgradesNeeded) ok = false;
         }
-        if (t.prereq2BuildingGroup != -1 && housesOf(t.prereq2BuildingGroup) == 0) ok = false;
+        if (t.prereq2BuildingGroup != -1) {
+            const std::uint8_t reqHouses = rules_.templates->unitPrereq2OwnerHouse[i];
+            const std::uint8_t haveHouses = housesOf(t.prereq2BuildingGroup);
+            if (reqHouses ? (reqHouses & haveHouses) == 0 : haveHouses == 0) ok = false;
+            if (upgradesOf(t.prereq2BuildingGroup) < rules_.templates->unitPrereq2UpgradesNeeded[i]) ok = false;
+        }
         if (tech < static_cast<std::uint8_t>(t.techLevel)) ok = false;
         if (t.multiplayerOnly) ok = false;  // campaign (!NetworkGame && GameType != 1)
         if (!ok) continue;
@@ -280,7 +285,8 @@ Building* World::findUnitExitBuilding(int type, int side, int& sx, int& sy, int&
     else if (g == gid(T, group_ids::kAtreidesPalace)) idx = P(8) != kNoIndex ? P(8) : P(9) != kNoIndex ? P(9) : P(10);
     else if (g == gid(T, group_ids::kHarkonnenPalace)) idx = P(9) != kNoIndex ? P(9) : P(8) != kNoIndex ? P(8) : P(10);
     else if (g == gid(T, group_ids::kOrdosPalace)) idx = P(10) != kNoIndex ? P(10) : P(9) != kNoIndex ? P(9) : P(8);
-    else return nullptr;  // DebugFatal "Unit expects to arrive from unknown building"
+    // Custom factory groups (added via Lua rules/buildings.lua): idx stays kNoIndex and falls
+    // through to the owned-buildings scan below, using that building's exitPoint1/exitPoint2.
     auto exits = [&](Building& b) {
         const auto& bt = buildingTemplate(b);
         const int x = div32(px16(b.posX)), y = div32(px16(b.posY) - bt.artHeight);

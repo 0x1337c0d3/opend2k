@@ -14,6 +14,7 @@
 
 #include "game/savegame.hpp"
 
+#include "game/lua_script.hpp"
 #include "game/world.hpp"
 
 #include <bit>
@@ -71,6 +72,7 @@ template <class T, class A> struct IsStdVector<std::vector<T, A>> : std::true_ty
 // Upper bound for element counts read from a file (cells of a 128x128 map are 16384).
 constexpr std::uint32_t kMaxElements = 1u << 20;
 constexpr std::uint32_t kModernTailMagic = 0x4E444F4D;  // "MODN"
+constexpr std::uint32_t kLuaTailMagic = 0x5341554C;     // "LUAS"
 
 
 struct CountAr {
@@ -84,6 +86,7 @@ struct CountAr {
     template <class T> constexpr void skip(T&) { ++n; }  // a member saved elsewhere (Unit::mm)
     constexpr bool presentTail(bool) { return false; }
     template <class T> constexpr void modernUnits(std::vector<T>&) {}
+    constexpr void luaScript(World&) {}
 };
 
 struct OutAr {
@@ -120,6 +123,7 @@ struct OutAr {
         return on;
     }
     void modernUnits(std::vector<Unit>& v);
+    void luaScript(World& world);
 };
 
 struct InAr {
@@ -145,10 +149,12 @@ struct InAr {
     template <class T> void skip(T&) {}
     bool presentTail(bool) {
         if (r.atEnd()) return false;
+        if (version >= 11 && r.peekU32() == kLuaTailMagic) return false;
         if (r.u32() != kModernTailMagic) throw SaveError("save game: bad modern movement section");
         return true;
     }
     void modernUnits(std::vector<Unit>& v);
+    void luaScript(World& world);
 };
 
 }  // namespace
@@ -297,13 +303,16 @@ struct SaveAccess {
         } else {
             w.unlimitedObjects_ = false;  // older saves: the original 1000-slot pools
         }
-        if (ar.version >= 9) ar.optionalTail(w.attackMoves_, w.modernMovement_);  // absent when empty (Original)
+        if (ar.version >= 9) ar.optionalTail(w.attackMoves_, w.modernMovement_ || w.hasLuaScript());  // absent when empty (Original)
         else w.attackMoves_.clear();
         // v10: Modern movement (not original): present only in Modern games, so an Original
         // game saves and hashes exactly as before.
         w.modernMovement_ = ar.version >= 10 && ar.presentTail(w.modernMovement_);
         if (w.modernMovement_)
             for (Side& s : w.sides_) ar.modernUnits(s.units);
+        // v11: Lua mission script state ("LUAS" tail), present only when w.hasLuaScript() is true.
+        if (ar.version >= 11) ar.luaScript(w);
+        else if (w.luaScript()) w.luaScript()->resetState();
     }
 
     static void save(const World& cw, SaveWriter& out) {
@@ -330,6 +339,7 @@ struct SaveAccess {
         w.sounds_.clear();
         w.uiSounds_.clear();
         w.shots_.clear();
+        w.extUi_ = {};
     }
 };
 
@@ -437,6 +447,27 @@ void InAr::modernUnits(std::vector<Unit>& v) {
     }
 }
 
+void OutAr::luaScript(World& world) {
+    if (!world.hasLuaScript()) return;
+    w.u32(kLuaTailMagic);
+    world.luaScript()->saveState(w);
+}
+
+void InAr::luaScript(World& world) {
+    if (r.atEnd()) {
+        if (world.luaScript()) world.luaScript()->resetState();
+        return;
+    }
+    if (r.u32() != kLuaTailMagic) throw SaveError("save game: bad lua script section");
+    if (!world.luaScript()) {
+        // Consume the section cleanly even if the script file was removed since saving.
+        LuaMissionScript dummy(world);
+        dummy.loadState(r);
+        return;
+    }
+    world.luaScript()->loadState(r);
+}
+
 // --- Compile-time completeness checks ---
 
 // Converts to any member type: T{AnyField{} x N} compiles iff T has at least N members.
@@ -504,7 +535,7 @@ D2K_SAVE_SIZE(Bullet, 92);
 D2K_SAVE_SIZE(Explosion, 56);
 D2K_SAVE_SIZE(Side, 5120);  // (links: a vector since v8)
 D2K_SAVE_SIZE(PathFinder, 24068);
-D2K_SAVE_SIZE(World, 131952);  // (Modern movement scratch: not saved; +8: Rules::ext and Rules::unlimitedObjects, not saved - set by the loader; orderUnitLimit_: a UI setting, not saved)
+D2K_SAVE_SIZE(World, 131960);  // (+8: luaScript_ v11; Modern movement scratch & Rules::ext/unlimitedObjects/orderUnitLimit_ not saved)
 #undef D2K_SAVE_SIZE
 #endif
 

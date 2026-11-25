@@ -1,6 +1,9 @@
 #include "platform/language.hpp"
 
 #include "formats/io.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
+#include "formats/png_wav_io.hpp"
 #include "formats/ps1_disc.hpp"
 #include "platform/data_dir.hpp"
 #include "platform/settings.hpp"
@@ -146,9 +149,17 @@ formats::StringTable loadGameText(const std::string& dataDir, const std::string&
     using formats::findFileNoCase;
     const std::string ui = findFileNoCase(dataDir, "UI_DATA");
     const std::string textPath = ui.empty() ? std::string() : findFileNoCase(ui, "Text.UIB");
+    const std::string luaTextPath = formats::findLuaFile(dataDir, "ui/text.lua");
     formats::StringTable base;
-    const std::string bp = basePath.empty() ? textPath : basePath;
-    if (!bp.empty()) base = formats::loadUib(bp);
+    if ((basePath.empty() || basePath == textPath) && !luaTextPath.empty()) {
+        base = formats::loadUibFromLua(luaTextPath);
+    } else {
+        const std::string bp = basePath.empty() ? textPath : basePath;
+        if (!bp.empty()) {
+            if (bp.size() > 4 && bp.substr(bp.size() - 4) == ".lua") base = formats::loadUibFromLua(bp);
+            else base = formats::loadUib(bp);
+        }
+    }
     const lang::Resolved& r = gResolved;
     // Text.UIB is Latin (CP1252); a mission's own table may be anything (formats/language.hpp
     // detectCodepage). Its values are kept in the language's code page, so the untranslated
@@ -180,10 +191,22 @@ formats::Font loadGameFont(const std::string& dataDir, bool col) {
     using formats::findFileNoCase;
     const lang::Resolved& r = gResolved;
     std::string fnt = col ? r.fontColFnt : r.fontFnt;
+    if (fnt.empty() && !lang::isRussian(r.sel.text)) {
+        const std::string baseStem = col ? "fontcol" : "font";
+        if (const std::string lf = formats::findLuaFile(dataDir, "media/fonts/" + baseStem + "/manifest.lua"); !lf.empty()) {
+            return formats::loadFontFromLuaDir(fs::path(lf).parent_path().string());
+        }
+    }
     if (fnt.empty()) fnt = findFileNoCase(dataDir, col ? "FONTCOL.FNT" : "FONT.FNT");
     std::string bin = r.fontBin;
     if (bin.empty()) bin = findFileNoCase(findFileNoCase(dataDir, "bin"), "FONT.BIN");
-    if (fnt.empty()) throw std::runtime_error(col ? "FONTCOL.FNT not found" : "FONT.FNT not found");
+    if (fnt.empty()) {
+        if (!col) {
+            SDL_Log("FONT.FNT not found in %s; using built-in fallback font", dataDir.c_str());
+            return formats::builtinFallbackFont();
+        }
+        throw std::runtime_error("FONTCOL.FNT not found");
+    }
     formats::Font f = formats::loadFont(fnt, bin);
     // The Russian map draws 0x92 (CP1251 right quote, used as an apostrophe in the text) as a
     // space; draw it as the apostrophe.

@@ -47,6 +47,7 @@ private:
     int runSimTest();
     int runSoundTest();
     int runInstallFrom();
+    int runExportLua();
     bool initVideo();
     void shutdownVideo();
     bool loadData(const std::string& dir);

@@ -4,7 +4,12 @@
 
 #include "formats/io.hpp"
 #include "formats/language.hpp"
+#include "formats/lua_map_mis.hpp"
+#include "formats/lua_rules.hpp"
+#include "formats/lua_ui.hpp"
+#include "formats/lua_vm.hpp"
 #include "formats/mission_ini.hpp"
+#include "formats/png_wav_io.hpp"
 #include "game/scenario.hpp"
 
 #include <SDL3/SDL.h>
@@ -38,6 +43,11 @@ void applyMpTilesetOverride(const std::string& stem, formats::MisFile& mis) {
     }
 }
 
+std::string lowerStr(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 // First music track of a mission (Game__MainLoopFrame 0x448550): campaign (GameType 0)
 // "%s.aud" of gCampaignTable[MissionNumber + MySideID * 10].music (0x7957fc; loaded from
 // UI_DATA/campaign.uib: 0x104-byte records, the track name at +0xF4); other game types
@@ -48,8 +58,18 @@ std::string missionMusic(const std::string& dataDir, const std::string& stem, bo
                           std::isdigit(static_cast<unsigned char>(s[1]));
     if (!campaign || side < 0 || side > 2) return "arakatak";
     const int mission = std::atoi(s.c_str() + 1);
+    if (mission < 0 || mission > 9) return "arakatak";
+    if (const std::string lp = formats::findLuaFile(dataDir, "ui/campaign.lua"); !lp.empty()) {
+        try {
+            const auto tbl = formats::loadCampaignFromLua(lp);
+            const std::string& m = tbl.at(side, mission).music;
+            return m.empty() ? "arakatak" : m;
+        } catch (const std::exception& e) {
+            SDL_Log("campaign.lua: %s", e.what());
+        }
+    }
     const std::string uib = formats::findFileNoCase(dataDir + "/UI_DATA", "campaign.uib");
-    if (uib.empty() || mission < 0 || mission > 9) return "arakatak";
+    if (uib.empty()) return "arakatak";
     const auto bytes = formats::readFile(uib);
     const std::size_t at = static_cast<std::size_t>(mission + side * 10) * 0x104 + 0xF4;
     if (at + 16 > bytes.size()) return "arakatak";
@@ -194,48 +214,109 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     // Gruntmods launcher copies them over data/ before the start; we look there first instead).
     const std::string stem = std::filesystem::path(start.map).stem().string();
     formats::MissionIni mi;
-    if (!start.skirmish) mi = formats::loadMissionIni(findFileNoCase(missionsDir, stem + ".ini"));
+    std::optional<formats::LoadedLuaMission> preloadedLuaMis;
+    if (!start.skirmish) {
+        std::string baseLuaMis = formats::findLuaFile(data, "missions/" + stem + ".mis.lua");
+        if (baseLuaMis.empty()) baseLuaMis = formats::findLuaFile(data, "missions/_" + stem + ".mis.lua");
+        if (!baseLuaMis.empty()) {
+            preloadedLuaMis = formats::loadMissionFromLua(baseLuaMis, {data + "/lua"});
+            mi = preloadedLuaMis->ini;
+            g.missionLuaPath = baseLuaMis;
+            g.missionHasLuaHooks = preloadedLuaMis->hasLiveHooks;
+        }
+        if (!mi.present) mi = formats::loadMissionIni(findFileNoCase(missionsDir, stem + ".ini"));
+    }
     const std::string modsData = formats::missionModsDataDir(dataDir, mi);
     if (!modsData.empty()) SDL_Log("Mission data overrides: %s", modsData.c_str());
     g.modsDataDir = modsData;
     auto dfind = [&](const std::string& sub, const std::string& name) {
         return formats::findOverlayFile(modsData, data, sub, name);
     };
+    auto lfind = [&](const std::string& rel) {
+        return formats::findLuaFile(modsData, data, rel);
+    };
+    std::vector<std::string> luaRoots;
+    if (!modsData.empty()) luaRoots.push_back(modsData + "/lua");
+    luaRoots.push_back(data + "/lua");
 
-    std::string mapPath = findFileNoCase(mapsDir, start.map);
-    if (mapPath.empty()) mapPath = findFileNoCase(missionsDir, start.map);
-    const auto map = formats::loadMap(require(mapPath, "map " + start.map));
+    formats::MapFile map;
+    if (const std::string luaMap = lfind("maps/" + stem + ".map.lua"); !luaMap.empty()) {
+        map = formats::loadMapFromLua(luaMap);
+    } else {
+        std::string mapPath = findFileNoCase(mapsDir, start.map);
+        if (mapPath.empty()) mapPath = findFileNoCase(missionsDir, start.map);
+        map = formats::loadMap(require(mapPath, "map " + start.map));
+    }
 
     // The mission file names the tileset and assigns houses to sides. Campaign maps
-    // have their own _NAME.MIS / NAME.MIS; skirmish maps share _SPAWN.MIS.
-    std::string misPath;
-    if (!start.skirmish) {
-        misPath = findFileNoCase(mapsDir, "_" + stem + ".MIS");
-        if (misPath.empty()) misPath = findFileNoCase(missionsDir, stem + ".MIS");
-        if (misPath.empty()) misPath = findFileNoCase(missionsDir, "_" + stem + ".MIS");  // Gruntmods missions
+    // have their own _NAME.MIS / NAME.MIS (or missions/<NAME>.mis.lua); skirmish maps share _SPAWN.MIS.
+    formats::MisFile mis;
+    std::string modLuaMis = start.skirmish ? lfind("missions/_SPAWN.mis.lua")
+                                           : (modsData.empty() ? std::string() : formats::findLuaFile(modsData, "", "missions/" + stem + ".mis.lua"));
+    if (!modLuaMis.empty()) {
+        auto loaded = formats::loadMissionFromLua(modLuaMis, luaRoots);
+        mis = std::move(loaded.mis);
+        if (!start.skirmish && loaded.ini.present) mi = std::move(loaded.ini);
+        g.missionLuaPath = modLuaMis;
+        g.missionHasLuaHooks = loaded.hasLiveHooks;
+        SDL_Log("Mission (Lua): %s", modLuaMis.c_str());
+    } else if (preloadedLuaMis) {
+        mis = std::move(preloadedLuaMis->mis);
+        SDL_Log("Mission (Lua): %s", g.missionLuaPath.c_str());
+    } else {
+        std::string misPath;
+        if (!start.skirmish) {
+            misPath = findFileNoCase(mapsDir, "_" + stem + ".MIS");
+            if (misPath.empty()) misPath = findFileNoCase(missionsDir, stem + ".MIS");
+            if (misPath.empty()) misPath = findFileNoCase(missionsDir, "_" + stem + ".MIS");  // Gruntmods missions
+        }
+        if (misPath.empty()) misPath = findFileNoCase(mapsDir, "_SPAWN.MIS");
+        mis = formats::loadMis(require(misPath, "mission file"));
+        SDL_Log("Mission: %s", misPath.c_str());
     }
-    if (misPath.empty()) misPath = findFileNoCase(mapsDir, "_SPAWN.MIS");
-    auto mis = formats::loadMis(require(misPath, "mission file"));
-    SDL_Log("Mission: %s", misPath.c_str());
     if (start.skirmish) {
         applyMpTilesetOverride(stem, mis);
     }
 
     g.tilesetName = start.tileset.empty() ? mis.tileset + ".R16" : start.tileset;
-    if (upper(std::filesystem::path(g.tilesetName).stem().string()) == "BLOXXMAS") {
+    const std::string tileStemLow = lowerStr(std::filesystem::path(g.tilesetName).stem().string());
+    if (tileStemLow == "bloxxmas") g.tilesetName = "BLOXXMAS.R8";
+    if (const std::string lt = lfind("media/tilesets/" + tileStemLow + "/manifest.lua"); !lt.empty()) {
+        g.tiles = formats::loadTilesetFromLuaDir(std::filesystem::path(lt).parent_path().string());
+    } else if (tileStemLow == "bloxxmas") {
         // LoadTileset 0x462d10: "bloxxmas" (strcmpi) is always read from the 8-bit .R8 and
         // converted to 16 bpp through bin\Palette.bin, even when a .R16 exists.
-        g.tilesetName = "BLOXXMAS.R8";
         g.tiles = loadXmasTileset(require(dfind("", "BLOXXMAS.R8"), "tileset BLOXXMAS.R8"),
                                   require(dfind("bin", "PALETTE.BIN"), "bin/Palette.bin"));
     } else {
         g.tiles = formats::loadR16(require(dfind("", g.tilesetName), "tileset " + g.tilesetName));
     }
-    const std::string spritesPath = require(dfind("", "DATA.R16"), "DATA.R16");
-    const std::string templatesPath = require(dfind("bin", "Templates.bin"), "Templates.bin");
-    g.sprites = formats::loadR16(spritesPath);
-    g.templates = formats::loadTemplates(templatesPath);
-    g.tileData = formats::loadTileData(require(dfind("bin", "TILEDATA.BIN"), "TILEDATA.BIN"));
+
+    std::string spritesPath = dfind("", "DATA.R16");
+    if (const std::string ls = lfind("media/sprites/data/manifest.lua"); !ls.empty()) {
+        g.sprites = formats::loadR16FromLuaDir(std::filesystem::path(ls).parent_path().string());
+        spritesPath = ls;
+    } else {
+        g.sprites = formats::loadR16(require(spritesPath, "DATA.R16"));
+    }
+
+    if (const std::string lp = lfind("rules/speed.lua"); !lp.empty()) g.speed = formats::loadSpeedFromLua(lp);
+    else g.speed = formats::loadSpeed(require(dfind("bin", "SPEED.BIN"), "SPEED.BIN"));
+
+    if (const std::string lp = lfind("rules/armour.lua"); !lp.empty()) g.armour = formats::loadArmourFromLua(lp);
+    else g.armour = formats::loadArmour(require(dfind("bin", "ARMOUR.BIN"), "ARMOUR.BIN"));
+
+    std::string templatesPath = dfind("bin", "Templates.bin");
+    if (const std::string lt = lfind("rules/templates.lua"); !lt.empty()) {
+        g.templates = formats::loadTemplatesFromLua(lt, luaRoots, &g.armour, &g.speed);
+        templatesPath = lt;
+    } else {
+        g.templates = formats::loadTemplates(require(templatesPath, "Templates.bin"));
+    }
+
+    if (const std::string lp = lfind("rules/tiledata.lua"); !lp.empty()) g.tileData = formats::loadTileDataFromLua(lp);
+    else g.tileData = formats::loadTileData(require(dfind("bin", "TILEDATA.BIN"), "TILEDATA.BIN"));
+
     // [Data] ColoursFile=: CustomCampaignData/<folder>/Colours/<file> replaces bin/COLOURS.BIN.
     std::string coloursPath;
     if (!mi.coloursFile.empty()) {
@@ -244,13 +325,22 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         if (!cdir.empty()) coloursPath = findFileNoCase(cdir, mi.coloursFile);
         if (coloursPath.empty()) SDL_Log("ColoursFile %s not found", mi.coloursFile.c_str());
     }
-    if (coloursPath.empty()) coloursPath = dfind("bin", "COLOURS.BIN");
-    g.colours = formats::loadColours(require(coloursPath, "COLOURS.BIN"));
-    g.speed = formats::loadSpeed(require(dfind("bin", "SPEED.BIN"), "SPEED.BIN"));
-    g.armour = formats::loadArmour(require(dfind("bin", "ARMOUR.BIN"), "ARMOUR.BIN"));
+    if (!coloursPath.empty()) {
+        g.colours = formats::loadColours(coloursPath);
+    } else if (const std::string lp = lfind("rules/colours.lua"); !lp.empty()) {
+        g.colours = formats::loadColoursFromLua(lp);
+    } else {
+        g.colours = formats::loadColours(require(dfind("bin", "COLOURS.BIN"), "COLOURS.BIN"));
+    }
+
     const std::string atrName = mis.tileAttributes + ".BIN";
-    const std::string tileAtrPath = require(dfind("bin", atrName), atrName);
-    g.tileAtr = formats::loadTileAtr(tileAtrPath);
+    std::string tileAtrPath = dfind("bin", atrName);
+    if (const std::string lp = lfind("rules/tileatr/" + lowerStr(mis.tileAttributes) + ".lua"); !lp.empty()) {
+        g.tileAtr = formats::loadTileAtrFromLua(lp);
+        tileAtrPath = lp;
+    } else {
+        g.tileAtr = formats::loadTileAtr(require(tileAtrPath, atrName));
+    }
     const char* modArtEnv = std::getenv("D2K_MOD_ART");  // "0": off (A/B checks), "1": list the types / frames
     if (!modsData.empty() && !(modArtEnv && modArtEnv[0] == '0')) {
         // Community art (render/mod_art.hpp): the mods folder's files compared with the base install's.
@@ -293,35 +383,47 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     // [Basic] TextUib=: the mission's string table instead of Text.UIB (spawn.ini TextUib).
     std::string textPath = mi.textUib.empty() ? std::string() : dfind("UI_DATA", mi.textUib);
     if (!mi.textUib.empty() && textPath.empty()) SDL_Log("TextUib %s not found", mi.textUib.c_str());
-    if (textPath.empty()) textPath = dfind("UI_DATA", "Text.UIB");
-    // The active language's values merged in by key (platform/language.hpp).
-    if (!textPath.empty()) g.text = loadGameText(data, textPath);
+    // The active language's values merged in by key (platform/language.hpp; checks ui/text.lua first).
+    g.text = loadGameText(data, textPath);
     // Sidebar art: UI_ENG.R16, or the language's ui_<lng>.r16 (Setup__LoadUI_LanguageFile 0x460ec0).
     {
         std::string ui = modsData.empty() ? std::string() : dfind("", "UI_ENG.R16");
         if (ui.empty() || ui.rfind(data, 0) == 0) ui = uiR16Path(data);
-        if (!ui.empty()) g.ui = formats::loadR16(ui, formats::R16Layout::Ui);
+        const std::string uiStem = ui.empty() ? std::string("ui_eng") : lowerStr(std::filesystem::path(ui).stem().string());
+        if (const std::string lu = lfind("media/sprites/" + uiStem + "/manifest.lua"); !lu.empty())
+            g.ui = formats::loadR16FromLuaDir(std::filesystem::path(lu).parent_path().string());
+        else if (!ui.empty())
+            g.ui = formats::loadR16(ui, formats::R16Layout::Ui);
     }
-    (void)require(dfind("", "FONT.FNT"), "FONT.FNT");
     g.font = loadGameFont(data, false);
-    if (auto p = dfind("", "UIBB.R16"); !p.empty()) {
+    if (const std::string luibb = lfind("media/ui/uibb.png"); !luibb.empty()) {
+        g.uibb = formats::loadUibbFromPng(luibb);
+    } else if (auto p = dfind("", "UIBB.R16"); !p.empty()) {
         g.uibb = formats::readFile(p);
         if (g.uibb.size() < 640u * 400u * 2u) g.uibb.clear();
     }
     try {
-        const auto fnt = dfind("", "FONTCOL.FNT"), fpl = dfind("", "FONTCOL.FPL");
-        if (!fnt.empty() && !fpl.empty()) {
-            g.fontCol = loadGameFont(data, true);
-            g.fontColPalette = formats::loadFontPalette(fpl);
+        if (const std::string lf = lfind("media/fonts/fontcol/manifest.lua"); !lf.empty()) {
+            g.fontCol = formats::loadFontFromLuaDir(std::filesystem::path(lf).parent_path().string(), &g.fontColPalette);
             g.haveFontCol = true;
+        } else {
+            const auto fnt = dfind("", "FONTCOL.FNT"), fpl = dfind("", "FONTCOL.FPL");
+            if (!fnt.empty() && !fpl.empty()) {
+                g.fontCol = loadGameFont(data, true);
+                g.fontColPalette = formats::loadFontPalette(fpl);
+                g.haveFontCol = true;
+            }
         }
     } catch (const std::exception& e) {
         SDL_Log("FONTCOL: %s", e.what());
     }
     g.map = map;
     g.scenario = game::buildScenario(map, mis, g.templates, g.tileData);
-    if (const std::string p = dfind("bin", "BUILEXP.BIN"); !p.empty()) g.builExp = formats::readFile(p);
-    if (const std::string p = dfind("bin", "VARS.BIN"); !p.empty()) g.vars = formats::loadVars(p);
+    if (const std::string lp = lfind("rules/builexp.lua"); !lp.empty()) g.builExp = formats::loadByteTableFromLua(lp);
+    else if (const std::string p = dfind("bin", "BUILEXP.BIN"); !p.empty()) g.builExp = formats::readFile(p);
+
+    if (const std::string lp = lfind("rules/vars.lua"); !lp.empty()) g.vars = formats::loadVarsFromLua(lp);
+    else if (const std::string p = dfind("bin", "VARS.BIN"); !p.empty()) g.vars = formats::loadVars(p);
     if (!start.skirmish && mi.present) {
         // LoadRulesFromMap (1.06p rules.ini.c): VARS.BIN, then the game folder's rules.ini
         // [Vars], then the mission .ini [Vars] (InfiniteSpice only from the mission).
@@ -345,8 +447,13 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
             }
         }
     }
-    if (const std::string p = dfind("bin", "CIRCLES.BIN"); !p.empty()) g.circles = formats::readFile(p);
-    if (const std::string p = dfind("bin", "TECHPOS.BIN"); !p.empty()) {
+    if (const std::string lp = lfind("rules/circles.lua"); !lp.empty()) g.circles = formats::loadByteTableFromLua(lp);
+    else if (const std::string p = dfind("bin", "CIRCLES.BIN"); !p.empty()) g.circles = formats::readFile(p);
+
+    if (const std::string lp = lfind("rules/techpos.lua"); !lp.empty()) {
+        g.techPos = formats::loadTechPosFromLua(lp);
+        g.haveTechPos = true;
+    } else if (const std::string p = dfind("bin", "TECHPOS.BIN"); !p.empty()) {
         g.techPos = formats::loadTechPos(p);
         g.haveTechPos = true;
     }
@@ -408,18 +515,44 @@ std::vector<PlayAsOption> playAsOptions(const std::string& dataDir, const std::s
     try {
         const std::string mapsDir = dataDir + "/maps", missionsDir = dataDir + "/Missions";
         const std::string stem = std::filesystem::path(map).stem().string();
-        std::string mapPath = findFileNoCase(mapsDir, map);
-        if (mapPath.empty()) mapPath = findFileNoCase(missionsDir, map);
-        // (the same .MIS search as loadGameData; no _SPAWN.MIS fallback: campaign-style missions only)
-        std::string misPath = findFileNoCase(mapsDir, "_" + stem + ".MIS");
-        if (misPath.empty()) misPath = findFileNoCase(missionsDir, stem + ".MIS");
-        if (misPath.empty()) misPath = findFileNoCase(missionsDir, "_" + stem + ".MIS");
-        const std::string tdPath = findFileNoCase(dataDir + "/bin", "TILEDATA.BIN");
-        if (mapPath.empty() || misPath.empty() || tdPath.empty()) return out;
-        const formats::MissionIni mi = formats::loadMissionIni(findFileNoCase(missionsDir, stem + ".ini"));
+        formats::MapFile mapData;
+        if (const std::string lm = formats::findLuaFile(dataDir, "maps/" + stem + ".map.lua"); !lm.empty()) {
+            mapData = formats::loadMapFromLua(lm);
+        } else {
+            std::string mapPath = findFileNoCase(mapsDir, map);
+            if (mapPath.empty()) mapPath = findFileNoCase(missionsDir, map);
+            if (mapPath.empty()) return out;
+            mapData = formats::loadMap(mapPath);
+        }
+
+        formats::MisFile mis;
+        formats::MissionIni mi;
+        std::string luaMis = formats::findLuaFile(dataDir, "missions/" + stem + ".mis.lua");
+        if (luaMis.empty()) luaMis = formats::findLuaFile(dataDir, "missions/_" + stem + ".mis.lua");
+        if (!luaMis.empty()) {
+            auto loaded = formats::loadMissionFromLua(luaMis, {dataDir + "/lua"});
+            mis = std::move(loaded.mis);
+            mi = std::move(loaded.ini);
+        } else {
+            // (the same .MIS search as loadGameData; no _SPAWN.MIS fallback: campaign-style missions only)
+            std::string misPath = findFileNoCase(mapsDir, "_" + stem + ".MIS");
+            if (misPath.empty()) misPath = findFileNoCase(missionsDir, stem + ".MIS");
+            if (misPath.empty()) misPath = findFileNoCase(missionsDir, "_" + stem + ".MIS");
+            if (misPath.empty()) return out;
+            mi = formats::loadMissionIni(findFileNoCase(missionsDir, stem + ".ini"));
+            mis = formats::loadMis(misPath);
+        }
+
+        formats::TileData td;
+        if (const std::string ltd = formats::findLuaFile(dataDir, "rules/tiledata.lua"); !ltd.empty()) {
+            td = formats::loadTileDataFromLua(ltd);
+        } else {
+            const std::string tdPath = findFileNoCase(dataDir + "/bin", "TILEDATA.BIN");
+            if (tdPath.empty()) return out;
+            td = formats::loadTileData(tdPath);
+        }
         const int own = mi.present && mi.sideId >= 0 ? (mi.sideId & 7) : 0;
-        const auto mis = formats::loadMis(misPath);
-        const auto counts = game::sideObjectCounts(formats::loadMap(mapPath), formats::loadTileData(tdPath));
+        const auto counts = game::sideObjectCounts(mapData, td);
         for (int s = 0; s < game::kMaxSides; ++s) {
             const int house = mis.houseId[std::size_t(s)];
             if (s != own && (counts[std::size_t(s)] == 0 || house == 7)) continue;  // nothing there / sandworms

@@ -455,6 +455,7 @@ bool World::moveUnitSimple(Unit& u, bool releaseFrom, bool markTo) {
         u.blockFromX = u.blockToX;
         u.blockFromY = u.blockToY;
         u.flags &= ~kBlockToMarked;
+        if (luaScript_) notifyTileEntered(u);
     }
     return true;
 }

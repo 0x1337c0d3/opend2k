@@ -74,6 +74,7 @@ Cursor scrollCursor(Cursor current, int dx, int dy, bool blockedX, bool blockedY
 class CursorRenderer {
 public:
     CursorRenderer(SDL_Renderer* r, const std::string& mouseR16Path);  // throws on a bad file
+    CursorRenderer(SDL_Renderer* r, formats::R16File mouseR16);
     ~CursorRenderer();
     CursorRenderer(const CursorRenderer&) = delete;
     CursorRenderer& operator=(const CursorRenderer&) = delete;

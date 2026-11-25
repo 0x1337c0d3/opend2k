@@ -15,7 +15,7 @@ namespace d2k::platform {
 
 namespace fs = std::filesystem;
 
-bool isDataDir(const std::string& dir) {
+bool hasBinaryDataDir(const std::string& dir) {
     if (dir.empty()) return false;
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
@@ -24,9 +24,25 @@ bool isDataDir(const std::string& dir) {
     return !bin.empty() && !formats::findFileNoCase(bin, "Templates.bin").empty();
 }
 
+bool isDataDir(const std::string& dir) {
+    if (hasBinaryDataDir(dir)) return true;
+    if (dir.empty()) return false;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return false;
+    const fs::path lua = fs::path(dir) / "lua";
+    return fs::is_regular_file(lua / "rules/templates.lua", ec) &&
+           fs::is_regular_file(lua / "media/sprites/data/manifest.lua", ec);
+}
+
 std::string normalizeDataDir(const std::string& dir) {
     if (dir.empty()) return {};
     if (isDataDir(dir)) return dir;
+    // Allow picking `<dataDir>/lua` directly in the folder chooser.
+    std::error_code ec;
+    if (fs::is_regular_file(fs::path(dir) / "rules/templates.lua", ec)) {
+        const fs::path parent = fs::path(dir).lexically_normal().parent_path();
+        if (!parent.empty() && isDataDir(parent.string())) return parent.string();
+    }
     for (const char* sub : {"data", "Dune 2000/data", "game/Dune 2000/data"}) {
         const std::string p = (fs::path(dir) / sub).string();
         if (isDataDir(p)) return p;

@@ -2,7 +2,9 @@
 
 #include "formats/io.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <filesystem>
 
 namespace d2k::formats {
 
@@ -25,16 +27,42 @@ SoundArchive SoundArchive::load(const std::string& path) {
         const std::uint32_t off = rd.u32(), size = rd.u32();
         if (static_cast<std::uint64_t>(off) + size > a.data_.size()) throw std::runtime_error("SOUND.RS: entry out of range");
         a.entries_.emplace(lower(name), std::make_pair(off, size));
+        a.ordered_.emplace_back(name, std::make_pair(off, size));
     }
     return a;
 }
 
-bool SoundArchive::contains(const std::string& name) const { return entries_.count(lower(name)) != 0; }
+SoundArchive SoundArchive::loadFromDir(const std::string& dir) {
+    SoundArchive a;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        if (!e.is_regular_file(ec)) continue;
+        if (lower(e.path().extension().string()) != ".wav") continue;
+        a.dirEntries_.emplace(lower(e.path().filename().string()), e.path().string());
+    }
+    return a;
+}
+
+bool SoundArchive::contains(const std::string& name) const {
+    const std::string k = lower(name);
+    return dirEntries_.count(k) != 0 || entries_.count(k) != 0;
+}
 
 AudClip SoundArchive::clip(const std::string& name) const {
-    auto it = entries_.find(lower(name));
+    const std::string k = lower(name);
+    if (auto dit = dirEntries_.find(k); dit != dirEntries_.end())
+        return parseWav(readFile(dit->second));
+    auto it = entries_.find(k);
     if (it == entries_.end()) throw std::runtime_error("SOUND.RS: no entry " + name);
     return parseWav(std::span<const std::uint8_t>(data_).subspan(it->second.first, it->second.second));
+}
+
+std::vector<std::pair<std::string, std::span<const std::uint8_t>>> SoundArchive::rawEntries() const {
+    std::vector<std::pair<std::string, std::span<const std::uint8_t>>> out;
+    out.reserve(ordered_.size());
+    for (const auto& [name, range] : ordered_)
+        out.emplace_back(name, std::span<const std::uint8_t>(data_).subspan(range.first, range.second));
+    return out;
 }
 
 AudClip parseWav(std::span<const std::uint8_t> data) {

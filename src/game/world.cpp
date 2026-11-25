@@ -8,6 +8,7 @@
 #include "game/world.hpp"
 
 #include "game/geometry.hpp"
+#include "game/lua_script.hpp"
 #include "game/tables.hpp"
 
 #include <algorithm>
@@ -176,6 +177,60 @@ World::World(int width, int height, Rules rules, int mySide)
     initSides(nullptr);
     aiInit(nullptr);
     initEconomy(false);
+}
+
+World::~World() = default;
+World::World(World&&) noexcept = default;
+World& World::operator=(World&&) noexcept = default;
+
+void World::clearMessages() {
+    messages_.clear();
+    if (luaScript_) luaScript_->clearCustomMessages();
+}
+
+const std::string* World::customMessageText(int textId) const {
+    if (!luaScript_ || textId > kTextLuaBase) return nullptr;
+    return luaScript_->customMessage(kTextLuaBase - textId);
+}
+
+void World::queueCustomMessage(std::string text) {
+    if (!luaScript_) luaScript_ = std::make_unique<LuaMissionScript>(*this);
+    const int idx = luaScript_->pushCustomMessage(std::move(text));
+    messages_.push_back({kTextLuaBase - idx, gameTicks_});
+}
+
+bool World::loadLuaMissionScriptFile(const std::string& path, const std::vector<std::string>& searchRoots,
+                                     bool callOnStart, std::string* errorOut) {
+    auto script = std::make_unique<LuaMissionScript>(*this, searchRoots);
+    std::string err;
+    if (!script->loadFile(path, &err)) {
+        if (errorOut) *errorOut = err;
+        luaScript_.reset();
+        return err.empty();
+    }
+    luaScript_ = std::move(script);
+    if (callOnStart) luaScript_->onStart(*this);
+    return true;
+}
+
+bool World::loadLuaMissionScriptBuffer(std::string_view code, const std::string& chunkName,
+                                       const std::vector<std::string>& searchRoots, bool callOnStart,
+                                       std::string* errorOut) {
+    auto script = std::make_unique<LuaMissionScript>(*this, searchRoots);
+    std::string err;
+    if (!script->loadBuffer(code, chunkName, &err)) {
+        if (errorOut) *errorOut = err;
+        luaScript_.reset();
+        return err.empty();
+    }
+    luaScript_ = std::move(script);
+    if (callOnStart) luaScript_->onStart(*this);
+    return true;
+}
+
+void World::notifyTileEntered(const Unit& u) {
+    if (luaScript_ && u.alive && u.state != UnitState::Dead)
+        luaScript_->onTileEntered(*this, u, u.blockFromX, u.blockFromY);
 }
 
 World::World(const formats::MapFile& map, const formats::MisFile& mission, const formats::TileAtr& tileAtr,
@@ -675,6 +730,7 @@ void World::tick() {
     for (int s = 0; s < kMaxSides; ++s)    // DoAI FUN_0041b610 for every enabled CAI
         if (ai_[s].enabled()) aiUpdate(s);
     checkEvents();                  // Mission__CheckEvents 0x453b90
+    if (luaScript_) luaScript_->onTick(*this);
     uncloakRemainingStealthUnit();  // 0x455480
     updateCrates();            // FUN_0044ea70 (crates / spice blooms)
     autoPickSpecialWeapons();  // FUN_004466e0

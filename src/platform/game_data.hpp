@@ -119,6 +119,9 @@ struct GameData {
     // What the mods folder's DATA.R16 / Templates.bin / tileset change in the art (render/mod_art.hpp):
     // those frames / types / tiles never take art-pack frames or 3D models. Inactive for vanilla data.
     render::ModArt modArt;
+    // Lua mission script path & live-hook flag when loaded from <dataDir>/lua/missions/<stem>.mis.lua.
+    std::string missionLuaPath;
+    bool missionHasLuaHooks = false;
 };
 
 // Throws std::runtime_error with a readable message when something required is missing.
