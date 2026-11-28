@@ -29,20 +29,6 @@ std::string upper(std::string s) {
     return s;
 }
 
-// Mission__LoadObjectives forces the tileset/TILEATR of some stock multiplayer maps by name
-// (re/notes/map-and-spawn.md §3.2); everything else keeps _SPAWN.MIS's.
-void applyMpTilesetOverride(const std::string& stem, formats::MisFile& mis) {
-    const std::string s = upper(stem);
-    if (s == "2PLAY11") { mis.tileset = "BLOXTREE"; mis.tileAttributes = "TILEATR1"; }
-    else if (s == "2PLAY12") { mis.tileset = "BLOXBASE"; mis.tileAttributes = "TILEATR2"; }
-    else if (s == "6PLAY3") { mis.tileset = "BLOXWAST"; mis.tileAttributes = "TILEATR4"; }
-    else if (s == "2PLAY13" || s == "4PLAY9" || s == "4PLAY10" || s == "6PLAY4" || s == "6PLAY5" || s == "2PLAY14" ||
-             s == "4PLAY8") {
-        mis.tileset = "BLOXXMAS";
-        mis.tileAttributes = "TILEATR7";
-    }
-}
-
 std::string lowerStr(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -275,7 +261,7 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
         SDL_Log("Mission: %s", misPath.c_str());
     }
     if (start.skirmish) {
-        applyMpTilesetOverride(stem, mis);
+        formats::applyMpTilesetOverride(stem, mis);
     }
 
     g.tilesetName = start.tileset.empty() ? mis.tileset + ".R16" : start.tileset;
@@ -478,28 +464,7 @@ GameData loadGameData(const std::string& dataDir, const GameStart& start) {
     }
     g.campaignMusic = !start.skirmish;
     if (!iniMusic.empty()) g.musicTrack = iniMusic;
-    // Building art: [base][normal 0..N-1][damaged ...] per art (re/notes/rendering.md §3).
-    const auto& T = g.templates;
-    const int artCount = T.bin.buildingArtCount;  // (packed struct: copy before std::min)
-    const int arts = std::min(artCount, static_cast<int>(T.buildingArtFirstFrame.size()));
-    g.buildingArt.base.resize(static_cast<std::size_t>(arts));
-    g.buildingArt.normal.resize(static_cast<std::size_t>(arts) * 32);
-    auto sizeOf = [&](int frame) {
-        game::ArtSize a;
-        if (frame >= 0 && frame < static_cast<int>(g.sprites.frames.size()) && !g.sprites.frames[frame].empty()) {
-            a.height = static_cast<std::uint8_t>(g.sprites.frames[frame].frameHeight);
-            a.width = static_cast<std::uint8_t>(g.sprites.frames[frame].frameWidth);
-            a.yoff = g.sprites.frames[frame].y;
-        }
-        return a;
-    };
-    for (int art = 0; art < arts; ++art) {
-        const int first = T.buildingArtFirstFrame[art];
-        g.buildingArt.base[art] = sizeOf(first);
-        const int dirs = T.bin.buildingArtDirections[art];
-        const int n = std::min(32, dirs);
-        for (int i = 0; i < n; ++i) g.buildingArt.normal[static_cast<std::size_t>(art) * 32 + i] = sizeOf(first + 1 + i);
-    }
+    g.buildingArt = game::buildingArtSizes(g.templates, g.sprites);
     return g;
 }
 

@@ -3,6 +3,7 @@
 #include "formats/io.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <type_traits>
 
 namespace d2k::formats {
@@ -86,5 +87,18 @@ MisFile parseMis(std::span<const std::uint8_t> data) {
 }
 
 MisFile loadMis(const std::string& path) { return parseMis(readFile(path)); }
+
+void applyMpTilesetOverride(const std::string& mapStem, MisFile& mis) {
+    std::string s = mapStem;
+    for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (s == "2PLAY11") { mis.tileset = "BLOXTREE"; mis.tileAttributes = "TILEATR1"; }
+    else if (s == "2PLAY12") { mis.tileset = "BLOXBASE"; mis.tileAttributes = "TILEATR2"; }
+    else if (s == "6PLAY3") { mis.tileset = "BLOXWAST"; mis.tileAttributes = "TILEATR4"; }
+    else if (s == "2PLAY13" || s == "4PLAY9" || s == "4PLAY10" || s == "6PLAY4" || s == "6PLAY5" || s == "2PLAY14" ||
+             s == "4PLAY8") {
+        mis.tileset = "BLOXXMAS";
+        mis.tileAttributes = "TILEATR7";
+    }
+}
 
 }  // namespace d2k::formats

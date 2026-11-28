@@ -7,6 +7,8 @@
 
 #include "game/world.hpp"
 
+#include "formats/r16.hpp"
+
 #include "game/geometry.hpp"
 #include "game/lua_script.hpp"
 #include "game/tables.hpp"
@@ -17,6 +19,31 @@
 #include <type_traits>
 
 namespace d2k::game {
+
+BuildingArtSizes buildingArtSizes(const formats::Templates& T, const formats::R16File& sprites) {
+    BuildingArtSizes out;
+    const int artCount = T.bin.buildingArtCount;  // (packed struct: copy before std::min)
+    const int arts = std::min(artCount, static_cast<int>(T.buildingArtFirstFrame.size()));
+    out.base.resize(static_cast<std::size_t>(arts));
+    out.normal.resize(static_cast<std::size_t>(arts) * 32);
+    auto sizeOf = [&](int frame) {
+        ArtSize a;
+        if (frame >= 0 && frame < static_cast<int>(sprites.frames.size()) && !sprites.frames[frame].empty()) {
+            a.height = static_cast<std::uint8_t>(sprites.frames[frame].frameHeight);
+            a.width = static_cast<std::uint8_t>(sprites.frames[frame].frameWidth);
+            a.yoff = sprites.frames[frame].y;
+        }
+        return a;
+    };
+    for (int art = 0; art < arts; ++art) {
+        const int first = T.buildingArtFirstFrame[art];
+        out.base[art] = sizeOf(first);
+        const int dirs = T.bin.buildingArtDirections[art];
+        const int n = std::min(32, dirs);
+        for (int i = 0; i < n; ++i) out.normal[static_cast<std::size_t>(art) * 32 + i] = sizeOf(first + 1 + i);
+    }
+    return out;
+}
 
 using namespace cell_flags;
 using namespace unit_flags;

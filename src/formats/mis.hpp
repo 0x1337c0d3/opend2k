@@ -47,4 +47,8 @@ struct MisFile {
 MisFile parseMis(std::span<const std::uint8_t> data);
 MisFile loadMis(const std::string& path);
 
+// Mission__LoadObjectives forces the tileset/TILEATR of some stock multiplayer maps by name
+// (re/notes/map-and-spawn.md §3.2); everything else keeps _SPAWN.MIS's. `mapStem` e.g. "2PLAY11".
+void applyMpTilesetOverride(const std::string& mapStem, MisFile& mis);
+
 }  // namespace d2k::formats

@@ -89,14 +89,14 @@ struct AiController {
 
     // ---- raw CAI access (writes past the 7608 bytes spill into the next side's CAI object, as
     // in the original's contiguous gAIArray; past side 7 they are dropped) ----
+    std::uint8_t sink_[8]{};  // per controller (not a static: worlds may tick on several threads)
     std::uint8_t* p(std::ptrdiff_t off) {
-        static std::uint8_t sink[8];
         int sd = s;
         while (off >= static_cast<std::ptrdiff_t>(kAiSize)) { off -= kAiSize; ++sd; }
         while (off < 0) { off += kAiSize; --sd; }
         if (sd < 0 || sd >= kMaxSides || off + 4 > static_cast<std::ptrdiff_t>(kAiSize)) {
-            std::memset(sink, 0, sizeof sink);
-            return sink;
+            std::memset(sink_, 0, sizeof sink_);
+            return sink_;
         }
         return w.ai_[sd].raw.data() + off;
     }
@@ -2758,6 +2758,14 @@ void World::aiDefaults(int s) {
 }
 
 void World::aiActivate(int side) { AiController(*this, side).activate(); }
+
+void World::setAiEnabled(int side, bool on) {
+    AiState& a = ai_[side & 7];
+    if (a.enabled() == on) return;
+    a.raw[0] = static_cast<std::uint8_t>(side & 7);
+    a.raw[1] = on ? 1 : 0;
+    if (on) aiActivate(side & 7);
+}
 
 // UpdateUnit case 0x13 after the last unit of a delivery is dropped (AI sides): the delivery's
 // group is flagged for re-ordering (flag 1) with the delivery's deploy action as its mode.

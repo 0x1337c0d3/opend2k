@@ -38,6 +38,10 @@
 #include <string_view>
 #include <vector>
 
+namespace d2k::formats {
+struct R16File;
+}
+
 namespace d2k::game {
 
 class LuaMissionScript;
@@ -557,6 +561,9 @@ struct BuildingArtSizes {
     std::vector<ArtSize> base;
     std::vector<ArtSize> normal;
 };
+// Building art: [base][normal 0..N-1][damaged ...] per art (re/notes/rendering.md §3); the frame
+// sizes come from the loaded DATA.R16.
+BuildingArtSizes buildingArtSizes(const formats::Templates& templates, const formats::R16File& sprites);
 
 // Static game rules shared by the world (loaded once from bin/).
 // Map rules added by the community patches (1.06p+, ref/dune2000-sp-patches rules.ini.c),
@@ -846,6 +853,11 @@ public:
     int mySide() const { return mySide_; }
     std::uint8_t diplomacy(int observer, int other) const { return diplomacy_[observer & 7][other & 7]; }
     void setDiplomacy(int observer, int other, std::uint8_t v) { diplomacy_[observer & 7][other & 7] = v; }
+    // Computer player of `side` on or off after construction (not original; tools and RL
+    // environments). Turning it on runs ActivateAI (draws from the RNG); a skirmish side that was
+    // not a computer player keeps the _SPAWN.MIS AI template copied to every side.
+    bool aiEnabled(int side) const { return ai_[side & 7].enabled(); }
+    void setAiEnabled(int side, bool on);
 
     // Player orders, queued and executed at the start of the next tick (ProcessOrder 0x457810).
     void orderMove(int side, int unitIndex, int tileX, int tileY);  // order 0x13
@@ -1038,6 +1050,9 @@ public:
     // Sidebar contents right now (CSide icon lists, in sidebar order).
     std::vector<BuildOption> buildableBuildings(int side) const;
     std::vector<BuildOption> buildableUnits(int side) const;
+    // w_CanUnitBeBuilt 0x4430d0: one unit at a time per factory group (special weapons excepted;
+    // `specialOk` = they always pass).
+    bool canUnitBeBuilt(int side, int type, bool specialOk) const;
     std::vector<BuildOption> upgradableBuildings(int side) const;  // CanSideUpgradeBuildingGroup
     // Queue state. Units have one slot per factory kind (10 slots); unitQueueFor finds the slot
     // holding `type` (inactive state when none).
@@ -1485,7 +1500,6 @@ private:
     int sideVersionOfBuilding(const Side& s, int group, bool onlyIfNotListed) const; // 0x46c450
     std::uint32_t difficultyCostPercent(int side) const;                          // 0x4429b0
     std::uint32_t difficultySpeedPercent(int side) const;                         // 0x442960
-    bool canUnitBeBuilt(int side, int type, bool specialOk) const;                // w_CanUnitBeBuilt 0x4430d0
     bool canSideUpgradeGroup(int side, int group) const;                          // 0x4431d0
     Building* findUnitExitBuilding(int type, int side, int& sx, int& sy, int& tx, int& ty, bool needFree);  // 0x442c20
     bool footprintFree(int type, int x, int y) const;                             // FUN_00457740
